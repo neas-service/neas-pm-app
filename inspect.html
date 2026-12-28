@@ -1337,31 +1337,51 @@
     /* =====================================================================
        REPORT EQUIPMENT CHANGE MODAL (SUBMITS TO CHANGE QUEUE)
        ===================================================================== */
+    function getEqAdditionalMaterialsText(eq) {
+        if (!eq) return '';
+        if (String(eq.Additional_Materials_Required || '').trim()) {
+            return String(eq.Additional_Materials_Required).trim();
+        }
+        if (Array.isArray(eq.additionalMaterials) && eq.additionalMaterials.length > 0) {
+            return eq.additionalMaterials
+                .filter(m => m && String(m.item || '').trim())
+                .map(m => {
+                    const vts = Array.isArray(m.visitTypes)
+                        ? m.visitTypes.map(v => String(v || '').trim()).filter(Boolean)
+                        : (m.visitType ? [String(m.visitType).trim()] : []);
+                    return vts.length ? `${String(m.item).trim()} (${vts.join(', ')})` : String(m.item).trim();
+                })
+                .join('; ');
+        }
+        return '';
+    }
+
     function openReportChangeModal() {
         const eq = currentEquipment || {};
         pendingChangePlatePhoto = '';
+        const addlMaterialsVal = getEqAdditionalMaterialsText(eq);
 
         const body = `
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Manufacturer</label>
-                    <input id="rc-make" type="text" value="${esc(eq.Manufacturer || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <label class="block font-bold text-slate-700 mb-1">Manufacturer (ALL CAPS)</label>
+                    <input id="rc-make" type="text" value="${esc(formatUpperCode(eq.Manufacturer || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                 </div>
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Model #</label>
-                    <input id="rc-model" type="text" value="${esc(eq.Model || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                    <label class="block font-bold text-slate-700 mb-1">Model # (ALL CAPS)</label>
+                    <input id="rc-model" type="text" value="${esc(formatUpperCode(eq.Model || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                 </div>
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Serial #</label>
-                    <input id="rc-serial" type="text" value="${esc(eq.Serial || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                    <label class="block font-bold text-slate-700 mb-1">Serial # (ALL CAPS)</label>
+                    <input id="rc-serial" type="text" value="${esc(formatUpperCode(eq.Serial || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                 </div>
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Equipment Location</label>
-                    <input id="rc-location" type="text" value="${esc(eq.Equipment_Location || eq.Location || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <label class="block font-bold text-slate-700 mb-1">Equipment Location (Title Case / ALL CAPS)</label>
+                    <input id="rc-location" type="text" value="${esc(eq.Equipment_Location || eq.Location || '')}" onblur="this.value=formatLocationCase(this.value);" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div class="sm:col-span-2">
-                    <label class="block font-bold text-slate-700 mb-1">Area Served</label>
-                    <input id="rc-area-served" type="text" value="${esc(eq.Area_Served || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <label class="block font-bold text-slate-700 mb-1">Area Served (Title Case / ALL CAPS)</label>
+                    <input id="rc-area-served" type="text" value="${esc(eq.Area_Served || '')}" onblur="this.value=formatLocationCase(this.value);" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Filter Size</label>
@@ -1373,11 +1393,15 @@
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Belt Size</label>
-                    <input id="rc-bsize" type="text" value="${esc(eq.Belt_1_Size || eq.Belt_Size || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <input id="rc-bsize" type="text" value="${esc(eq.Belt_1_Size || eq.Belt_Size || '')}" oninput="this.value=this.value.toUpperCase().replace(/-/g,'');" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Belt Qty</label>
                     <input id="rc-bqty" type="text" value="${esc(eq.Belt_1_Qty || eq.Belt_Qty || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div class="sm:col-span-2">
+                    <label class="block font-bold text-slate-700 mb-1">Additional Materials Required</label>
+                    <input id="rc-addl-materials" type="text" value="${esc(addlMaterialsVal)}" placeholder="e.g., Condensate pan tablets, coil cleaner, oil nozzle..." class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div class="sm:col-span-2">
                     <label class="block font-bold text-slate-700 mb-1">Unit Data Plate Photo (Optional)</label>
@@ -1424,18 +1448,20 @@
             Filter_Size: eq.Filter_1_Size_Type || eq.Filter_Size || '',
             Filter_Qty: eq.Filter_1_Qty || eq.Filter_Qty || '',
             Belt_Size: eq.Belt_1_Size || eq.Belt_Size || '',
-            Belt_Qty: eq.Belt_1_Qty || eq.Belt_Qty || ''
+            Belt_Qty: eq.Belt_1_Qty || eq.Belt_Qty || '',
+            Additional_Materials_Required: getEqAdditionalMaterialsText(eq)
         };
         const newValues = {
-            Manufacturer: document.getElementById('rc-make').value.trim(),
-            Model: document.getElementById('rc-model').value.trim(),
-            Serial: document.getElementById('rc-serial').value.trim(),
-            Location: document.getElementById('rc-location').value.trim(),
-            Area_Served: document.getElementById('rc-area-served').value.trim(),
+            Manufacturer: formatUpperCode(document.getElementById('rc-make').value),
+            Model: formatUpperCode(document.getElementById('rc-model').value),
+            Serial: formatUpperCode(document.getElementById('rc-serial').value),
+            Location: formatLocationCase(document.getElementById('rc-location').value),
+            Area_Served: formatLocationCase(document.getElementById('rc-area-served').value),
             Filter_Size: document.getElementById('rc-fsize').value.trim(),
             Filter_Qty: document.getElementById('rc-fqty').value.trim(),
-            Belt_Size: document.getElementById('rc-bsize').value.trim(),
-            Belt_Qty: document.getElementById('rc-bqty').value.trim()
+            Belt_Size: formatBeltSize(document.getElementById('rc-bsize').value),
+            Belt_Qty: document.getElementById('rc-bqty').value.trim(),
+            Additional_Materials_Required: document.getElementById('rc-addl-materials').value.trim()
         };
         const techNote = document.getElementById('rc-note').value.trim();
 
@@ -1680,15 +1706,15 @@
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Make *</label>
-                            <input id="pr-make" type="text" value="${esc(ctx.make)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                            <input id="pr-make" type="text" value="${esc(formatUpperCode(ctx.make))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Model *</label>
-                            <input id="pr-model" type="text" value="${esc(ctx.model)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                            <input id="pr-model" type="text" value="${esc(formatUpperCode(ctx.model))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Serial # *</label>
-                            <input id="pr-serial" type="text" value="${esc(ctx.serial)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                            <input id="pr-serial" type="text" value="${esc(formatUpperCode(ctx.serial))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                     </div>
                 </div>
@@ -1826,9 +1852,9 @@
         const contactName = String(document.getElementById('pr-contact-name')?.value || '').trim();
         const contactEmail = String(document.getElementById('pr-contact-email')?.value || '').trim();
         const contactPhone = String(document.getElementById('pr-contact-phone')?.value || '').trim();
-        const make = String(document.getElementById('pr-make')?.value || '').trim();
-        const model = String(document.getElementById('pr-model')?.value || '').trim();
-        const serial = String(document.getElementById('pr-serial')?.value || '').trim();
+        const make = formatUpperCode(document.getElementById('pr-make')?.value || '');
+        const model = formatUpperCode(document.getElementById('pr-model')?.value || '');
+        const serial = formatUpperCode(document.getElementById('pr-serial')?.value || '');
 
         const tmChecked = Boolean(document.getElementById('pr-billing-tm')?.checked);
         const quoteChecked = Boolean(document.getElementById('pr-billing-quote')?.checked);
@@ -1993,15 +2019,15 @@
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Make *</label>
-                            <input id="wor-make" type="text" value="${esc(ctx.make)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                            <input id="wor-make" type="text" value="${esc(formatUpperCode(ctx.make))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Model *</label>
-                            <input id="wor-model" type="text" value="${esc(ctx.model)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                            <input id="wor-model" type="text" value="${esc(formatUpperCode(ctx.model))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Serial # *</label>
-                            <input id="wor-serial" type="text" value="${esc(ctx.serial)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                            <input id="wor-serial" type="text" value="${esc(formatUpperCode(ctx.serial))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                     </div>
                 </div>
@@ -2055,9 +2081,9 @@
         const contactName = String(document.getElementById('wor-contact-name')?.value || '').trim();
         const contactEmail = String(document.getElementById('wor-contact-email')?.value || '').trim();
         const contactPhone = String(document.getElementById('wor-contact-phone')?.value || '').trim();
-        const make = String(document.getElementById('wor-make')?.value || '').trim();
-        const model = String(document.getElementById('wor-model')?.value || '').trim();
-        const serial = String(document.getElementById('wor-serial')?.value || '').trim();
+        const make = formatUpperCode(document.getElementById('wor-make')?.value || '');
+        const model = formatUpperCode(document.getElementById('wor-model')?.value || '');
+        const serial = formatUpperCode(document.getElementById('wor-serial')?.value || '');
         const approvedBy = String(document.getElementById('wor-approved-by')?.value || '').trim();
         const customerPo = String(document.getElementById('wor-po')?.value || '').trim();
         const scopeNotes = String(document.getElementById('wor-scope')?.value || '').trim();

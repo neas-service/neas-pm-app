@@ -503,9 +503,20 @@ function setupGlobalSearchClearButtons() {
             input.focus();
         });
 
+        const wasFocused = (document.activeElement === input);
+        const selStart = wasFocused ? input.selectionStart : null;
+        const selEnd = wasFocused ? input.selectionEnd : null;
+
         input.parentNode.insertBefore(wrap, input);
         wrap.appendChild(input);
         wrap.appendChild(btn);
+
+        if (wasFocused) {
+            input.focus();
+            if (selStart !== null && selEnd !== null) {
+                try { input.setSelectionRange(selStart, selEnd); } catch (_) {}
+            }
+        }
     };
 
     const scanAll = (root = document) => {

@@ -242,7 +242,7 @@
         }
         document.title = `${localUnit.equipmentTag} — WO #${currentWo.woNumber}`;
         const filtersText = (Array.isArray(eq.filters) && eq.filters.length > 0)
-            ? eq.filters.map(f => formatPair([f.size, f.type || 'MERV 8'].filter(Boolean).join(' '), f.qty)).filter(Boolean).join(', ')
+            ? eq.filters.map(f => formatPair(formatFilterLabel(f), f.qty)).filter(Boolean).join(', ')
             : [
                 formatPair(eq.Filter_1_Size_Type || eq.Filter_Size, eq.Filter_1_Qty || eq.Filter_Qty),
                 formatPair(eq.Filter_2_Size_Type, eq.Filter_2_Qty)
@@ -311,7 +311,31 @@
                             </div>
                             <p class="text-xs font-bold text-slate-600">${esc(currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey)}</p>
                             <p class="text-[11px] text-slate-500">
-                                ${[eq.Manufacturer, eq.Model ? `Model: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : ''].filter(Boolean).map(esc).join(' • ') || 'No nameplate specs recorded'}
+                                ${(() => {
+                                    const fmtSub = (u, pfx, i, len) => {
+                                        const desig = String(u?.designator || '').trim();
+                                        const loc = String(u?.location || '').trim();
+                                        const lbl = desig ? `${pfx} ${desig}` : `${pfx}${len > 1 ? ` ${i + 1}` : ''}`;
+                                        const det = [u?.manufacturer, u?.model ? `Mod: ${u.model}` : '', u?.serial ? `S/N: ${u.serial}` : '', loc ? `Loc: ${loc}` : ''].filter(Boolean).join(' • ');
+                                        return det ? `${lbl}: ${det}` : '';
+                                    };
+                                    const tn = normalizeType(eq.Equipment_Type);
+                                    if (tn === 'split system' && (Array.isArray(eq.outdoorUnits) || Array.isArray(eq.indoorUnits))) {
+                                        const pts = [
+                                            ...(eq.outdoorUnits || []).map((u, i, a) => fmtSub(u, 'Outdoor', i, a.length)),
+                                            ...(eq.indoorUnits || []).map((u, i, a) => fmtSub(u, 'Indoor', i, a.length))
+                                        ].filter(Boolean);
+                                        if (pts.length) return pts.map(esc).join(' | ');
+                                    }
+                                    if (tn === 'walk-in cooler/freezer' && (eq.isRackSystem || eq.condenserUnit || Array.isArray(eq.evaporatorUnits))) {
+                                        const pts = [];
+                                        if (eq.isRackSystem) pts.push('Condenser: Rack System');
+                                        else if (eq.condenserUnit) { const s = fmtSub(eq.condenserUnit, 'Condenser', 0, 1); if (s) pts.push(s); }
+                                        (eq.evaporatorUnits || []).forEach((u, i, a) => { const s = fmtSub(u, 'Evap', i, a.length); if (s) pts.push(s); });
+                                        if (pts.length) return pts.map(esc).join(' | ');
+                                    }
+                                    return [eq.Manufacturer, eq.Model ? `Model: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : ''].filter(Boolean).map(esc).join(' • ') || 'No nameplate specs recorded';
+                                })()}
                             </p>
                             ${(eqLoc || areaServed) ? `
                                 <div class="flex flex-wrap gap-x-4 gap-y-1 pt-0.5 text-xs text-slate-700">
@@ -335,6 +359,15 @@
                         ${eq.Refrigerant_Type ? `<span><strong class="text-slate-800">Refrigerant:</strong> ${esc(eq.Refrigerant_Type)}</span>` : ''}
                         ${eq.Fuel_Source ? `<span><strong class="text-slate-800">Fuel:</strong> ${esc(eq.Fuel_Source)}</span>` : ''}
                         ${eq.Additional_Materials_Required ? `<span><strong class="text-slate-800">Additional Materials:</strong> ${esc(eq.Additional_Materials_Required)}</span>` : ''}
+                    </div>
+                ` : ''}
+
+                ${eq.Unit_Notes ? `
+                    <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
+                        <strong class="uppercase text-[10px] tracking-wider block text-amber-800 mb-0.5">
+                            <i class="fa-solid fa-clipboard-list mr-1"></i>Unit-Specific Notes
+                        </strong>
+                        <div class="whitespace-pre-line">${esc(eq.Unit_Notes)}</div>
                     </div>
                 ` : ''}
             </div>

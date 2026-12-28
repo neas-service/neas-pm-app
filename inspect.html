@@ -242,7 +242,7 @@
         }
         document.title = `${localUnit.equipmentTag} — WO #${currentWo.woNumber}`;
         const filtersText = (Array.isArray(eq.filters) && eq.filters.length > 0)
-            ? eq.filters.map(f => formatPair([f.size, f.type || 'MERV 8'].filter(Boolean).join(' '), f.qty)).filter(Boolean).join(', ')
+            ? eq.filters.map(f => formatPair(formatFilterLabel(f), f.qty)).filter(Boolean).join(', ')
             : [
                 formatPair(eq.Filter_1_Size_Type || eq.Filter_Size, eq.Filter_1_Qty || eq.Filter_Qty),
                 formatPair(eq.Filter_2_Size_Type, eq.Filter_2_Qty)
@@ -311,7 +311,31 @@
                             </div>
                             <p class="text-xs font-bold text-slate-600">${esc(currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey)}</p>
                             <p class="text-[11px] text-slate-500">
-                                ${[eq.Manufacturer, eq.Model ? `Model: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : ''].filter(Boolean).map(esc).join(' • ') || 'No nameplate specs recorded'}
+                                ${(() => {
+                                    const fmtSub = (u, pfx, i, len) => {
+                                        const desig = String(u?.designator || '').trim();
+                                        const loc = String(u?.location || '').trim();
+                                        const lbl = desig ? `${pfx} ${desig}` : `${pfx}${len > 1 ? ` ${i + 1}` : ''}`;
+                                        const det = [u?.manufacturer, u?.model ? `Mod: ${u.model}` : '', u?.serial ? `S/N: ${u.serial}` : '', loc ? `Loc: ${loc}` : ''].filter(Boolean).join(' • ');
+                                        return det ? `${lbl}: ${det}` : '';
+                                    };
+                                    const tn = normalizeType(eq.Equipment_Type);
+                                    if (tn === 'split system' && (Array.isArray(eq.outdoorUnits) || Array.isArray(eq.indoorUnits))) {
+                                        const pts = [
+                                            ...(eq.outdoorUnits || []).map((u, i, a) => fmtSub(u, 'Outdoor', i, a.length)),
+                                            ...(eq.indoorUnits || []).map((u, i, a) => fmtSub(u, 'Indoor', i, a.length))
+                                        ].filter(Boolean);
+                                        if (pts.length) return pts.map(esc).join(' | ');
+                                    }
+                                    if (tn === 'walk-in cooler/freezer' && (eq.isRackSystem || eq.condenserUnit || Array.isArray(eq.evaporatorUnits))) {
+                                        const pts = [];
+                                        if (eq.isRackSystem) pts.push('Condenser: Rack System');
+                                        else if (eq.condenserUnit) { const s = fmtSub(eq.condenserUnit, 'Condenser', 0, 1); if (s) pts.push(s); }
+                                        (eq.evaporatorUnits || []).forEach((u, i, a) => { const s = fmtSub(u, 'Evap', i, a.length); if (s) pts.push(s); });
+                                        if (pts.length) return pts.map(esc).join(' | ');
+                                    }
+                                    return [eq.Manufacturer, eq.Model ? `Model: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : ''].filter(Boolean).map(esc).join(' • ') || 'No nameplate specs recorded';
+                                })()}
                             </p>
                             ${(eqLoc || areaServed) ? `
                                 <div class="flex flex-wrap gap-x-4 gap-y-1 pt-0.5 text-xs text-slate-700">
@@ -335,6 +359,15 @@
                         ${eq.Refrigerant_Type ? `<span><strong class="text-slate-800">Refrigerant:</strong> ${esc(eq.Refrigerant_Type)}</span>` : ''}
                         ${eq.Fuel_Source ? `<span><strong class="text-slate-800">Fuel:</strong> ${esc(eq.Fuel_Source)}</span>` : ''}
                         ${eq.Additional_Materials_Required ? `<span><strong class="text-slate-800">Additional Materials:</strong> ${esc(eq.Additional_Materials_Required)}</span>` : ''}
+                    </div>
+                ` : ''}
+
+                ${eq.Unit_Notes ? `
+                    <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
+                        <strong class="uppercase text-[10px] tracking-wider block text-amber-800 mb-0.5">
+                            <i class="fa-solid fa-clipboard-list mr-1"></i>Unit-Specific Notes
+                        </strong>
+                        <div class="whitespace-pre-line">${esc(eq.Unit_Notes)}</div>
                     </div>
                 ` : ''}
             </div>
@@ -1304,49 +1337,161 @@
     /* =====================================================================
        REPORT EQUIPMENT CHANGE MODAL (SUBMITS TO CHANGE QUEUE)
        ===================================================================== */
+    let rcModalFilters = [];
+    let rcModalBelts = [];
+
+    function getEqAdditionalMaterialsText(eq) {
+        if (!eq) return '';
+        if (String(eq.Additional_Materials_Required || '').trim()) {
+            return String(eq.Additional_Materials_Required).trim();
+        }
+        if (Array.isArray(eq.additionalMaterials) && eq.additionalMaterials.length > 0) {
+            return eq.additionalMaterials
+                .filter(m => m && String(m.item || '').trim())
+                .map(m => {
+                    const vts = Array.isArray(m.visitTypes)
+                        ? m.visitTypes.map(v => String(v || '').trim()).filter(Boolean)
+                        : (m.visitType ? [String(m.visitType).trim()] : []);
+                    return vts.length ? `${String(m.item).trim()} (${vts.join(', ')})` : String(m.item).trim();
+                })
+                .join('; ');
+        }
+        return '';
+    }
+
+    function getRcUnitFiltersList(eq) {
+        if (Array.isArray(eq?.filters) && eq.filters.length > 0) {
+            return eq.filters
+                .filter(f => f && (f.size || f.qty || f.washable || f.specialType))
+                .map(f => ({
+                    size: f.size || '',
+                    type: f.type || 'MERV 8',
+                    specialType: f.specialType || '',
+                    washable: Boolean(f.washable),
+                    qty: String(f.qty || '').trim()
+                }));
+        }
+        const list = [];
+        const raw1 = eq?.Filter_1_Size_Type || eq?.Filter_Size || '';
+        const qty1 = eq?.Filter_1_Qty || eq?.Filter_Qty || '';
+        if (raw1 || qty1) {
+            const p = parseFilterSizeAndType(raw1);
+            list.push({ size: p.size || '', type: p.type, specialType: p.specialType || '', washable: Boolean(p.washable), qty: String(qty1 || '').trim() });
+        }
+        const raw2 = eq?.Filter_2_Size_Type || '';
+        const qty2 = eq?.Filter_2_Qty || '';
+        if (raw2 || qty2) {
+            const p = parseFilterSizeAndType(raw2);
+            list.push({ size: p.size || '', type: p.type, specialType: p.specialType || '', washable: Boolean(p.washable), qty: String(qty2 || '').trim() });
+        }
+        return list;
+    }
+
+    function getRcUnitBeltsList(eq) {
+        if (Array.isArray(eq?.belts) && eq.belts.length > 0) {
+            return eq.belts
+                .filter(b => b && (b.size || b.qty))
+                .map(b => ({ size: formatBeltSize(b.size || ''), qty: String(b.qty || '').trim() }));
+        }
+        const list = [];
+        const s1 = eq?.Belt_1_Size || eq?.Belt_Size || '';
+        const q1 = eq?.Belt_1_Qty || eq?.Belt_Qty || '';
+        if (s1 || q1) list.push({ size: formatBeltSize(s1), qty: String(q1 || '').trim() });
+        const s2 = eq?.Belt_2_Size || '';
+        const q2 = eq?.Belt_2_Qty || '';
+        if (s2 || q2) list.push({ size: formatBeltSize(s2), qty: String(q2 || '').trim() });
+        return list;
+    }
+
+    function formatRcFiltersSummary(list) {
+        return (list || []).map(f => {
+            const lbl = formatFilterLabel(f);
+            return f.qty ? `${lbl} (x${f.qty})` : lbl;
+        }).filter(Boolean).join(', ');
+    }
+
+    function formatRcBeltsSummary(list) {
+        return (list || []).map(b => {
+            const s = formatBeltSize(b.size || '');
+            if (!s && !b.qty) return '';
+            return b.qty ? `${s} (x${b.qty})` : s;
+        }).filter(Boolean).join(', ');
+    }
+
     function openReportChangeModal() {
         const eq = currentEquipment || {};
         pendingChangePlatePhoto = '';
+        const addlMaterialsVal = getEqAdditionalMaterialsText(eq);
+
+        const existingFilters = getRcUnitFiltersList(eq);
+        rcModalFilters = existingFilters.length > 0
+            ? existingFilters.slice(0, 4)
+            : [{ size: '', type: 'MERV 8', specialType: '', washable: false, qty: '' }];
+
+        const existingBelts = getRcUnitBeltsList(eq);
+        rcModalBelts = existingBelts.length > 0
+            ? existingBelts.slice(0, 4)
+            : [{ size: '', qty: '' }];
 
         const body = `
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div class="space-y-4 text-xs">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Manufacturer (ALL CAPS)</label>
+                        <input id="rc-make" type="text" value="${esc(formatUpperCode(eq.Manufacturer || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Model # (ALL CAPS)</label>
+                        <input id="rc-model" type="text" value="${esc(formatUpperCode(eq.Model || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Serial # (ALL CAPS)</label>
+                        <input id="rc-serial" type="text" value="${esc(formatUpperCode(eq.Serial || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Equipment Location (Title Case / ALL CAPS)</label>
+                        <input id="rc-location" type="text" value="${esc(eq.Equipment_Location || eq.Location || '')}" onblur="this.value=formatLocationCase(this.value);" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div class="sm:col-span-2">
+                        <label class="block font-bold text-slate-700 mb-1">Area Served (Title Case / ALL CAPS)</label>
+                        <input id="rc-area-served" type="text" value="${esc(eq.Area_Served || '')}" onblur="this.value=formatLocationCase(this.value);" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                </div>
+
+                <!-- Dynamic Filters & Belts (up to 4 lines each) -->
+                <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div class="space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Filters (##x##x#, up to 3 decimals)</span>
+                            <button type="button" id="rc-add-filter-btn" onclick="addRcFilterRow()" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">
+                                <i class="fa-solid fa-plus mr-1"></i>Add Filter
+                            </button>
+                        </div>
+                        <div id="rc-filters-wrap" class="space-y-2"></div>
+                    </div>
+
+                    <div class="pt-2 border-t border-slate-200 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Belts (ALL CAPS, no "-")</span>
+                            <button type="button" id="rc-add-belt-btn" onclick="addRcBeltRow()" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">
+                                <i class="fa-solid fa-plus mr-1"></i>Add Belt
+                            </button>
+                        </div>
+                        <div id="rc-belts-wrap" class="space-y-2"></div>
+                    </div>
+
+                    <div class="pt-2 border-t border-slate-200">
+                        <label class="block font-bold text-slate-700 mb-1">Filter / Belt Notes</label>
+                        <input id="rc-fb-notes" type="text" value="${esc(eq.Filter_Belt_Notes || '')}" placeholder="Special media notes, washables, belt notes..." class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                    </div>
+                </div>
+
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Manufacturer</label>
-                    <input id="rc-make" type="text" value="${esc(eq.Manufacturer || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <label class="block font-bold text-slate-700 mb-1">Additional Materials Required</label>
+                    <input id="rc-addl-materials" type="text" value="${esc(addlMaterialsVal)}" placeholder="e.g., Condensate pan tablets, coil cleaner, oil nozzle..." class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
+
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Model #</label>
-                    <input id="rc-model" type="text" value="${esc(eq.Model || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Serial #</label>
-                    <input id="rc-serial" type="text" value="${esc(eq.Serial || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Equipment Location</label>
-                    <input id="rc-location" type="text" value="${esc(eq.Equipment_Location || eq.Location || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div class="sm:col-span-2">
-                    <label class="block font-bold text-slate-700 mb-1">Area Served</label>
-                    <input id="rc-area-served" type="text" value="${esc(eq.Area_Served || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Filter Size</label>
-                    <input id="rc-fsize" type="text" value="${esc(eq.Filter_1_Size_Type || eq.Filter_Size || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Filter Qty</label>
-                    <input id="rc-fqty" type="text" value="${esc(eq.Filter_1_Qty || eq.Filter_Qty || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Belt Size</label>
-                    <input id="rc-bsize" type="text" value="${esc(eq.Belt_1_Size || eq.Belt_Size || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Belt Qty</label>
-                    <input id="rc-bqty" type="text" value="${esc(eq.Belt_1_Qty || eq.Belt_Qty || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div class="sm:col-span-2">
                     <label class="block font-bold text-slate-700 mb-1">Unit Data Plate Photo (Optional)</label>
                     <input type="file" accept="image/*" capture="environment" onchange="handleChangePlateUpload(event)" class="w-full text-[11px] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-900 file:text-white file:font-bold">
                     <div id="rc-photo-wrap" class="hidden mt-2 flex items-center gap-3 p-2 rounded-xl bg-slate-50 border border-slate-200">
@@ -1355,7 +1500,8 @@
                         <button type="button" onclick="pendingChangePlatePhoto=''; document.getElementById('rc-photo-wrap').classList.add('hidden');" class="px-2 py-1 rounded bg-rose-100 text-rose-700 font-bold">Remove</button>
                     </div>
                 </div>
-                <div class="sm:col-span-2">
+
+                <div>
                     <label class="block font-bold text-slate-700 mb-1">Technician Note</label>
                     <textarea id="rc-note" rows="2" placeholder="Explain what changed on this unit..." class="w-full rounded-xl border border-slate-300 p-2.5"></textarea>
                 </div>
@@ -1365,7 +1511,110 @@
             <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
             <button onclick="submitEquipmentChange()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold">Submit to Change Queue</button>
         `;
-        openModal(`Report Equipment Change — ${localUnit.equipmentTag}`, body, footer, 'max-w-2xl');
+        openModal(`Report Equipment Change — ${localUnit.equipmentTag}`, body, footer, 'max-w-3xl');
+        renderRcFilters();
+        renderRcBelts();
+    }
+
+    function renderRcFilters() {
+        const wrap = document.getElementById('rc-filters-wrap');
+        const addBtn = document.getElementById('rc-add-filter-btn');
+        if (addBtn) addBtn.classList.toggle('hidden', rcModalFilters.length >= 4);
+        if (!wrap) return;
+
+        wrap.innerHTML = rcModalFilters.map((f, idx) => `
+            <div class="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
+                <div class="grid grid-cols-12 gap-2 items-center">
+                    <div class="col-span-12 sm:col-span-4">
+                        <input type="text" value="${esc(f.size)}" placeholder="${f.washable ? 'Size (optional if washable)' : 'e.g., 20x25x2'}"
+                            oninput="rcModalFilters[${idx}].size=this.value"
+                            onblur="this.value=formatFilterSize(this.value); rcModalFilters[${idx}].size=this.value;"
+                            class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                    </div>
+                    <div class="col-span-6 sm:col-span-3">
+                        <select onchange="rcModalFilters[${idx}].type=this.value; renderRcFilters();" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-semibold">
+                            ${MASTER_FILTER_TYPES.map(opt => `<option value="${opt}" ${(f.type || 'MERV 8') === opt ? 'selected' : ''}>${opt}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="col-span-3 sm:col-span-2">
+                        <input type="number" min="0" value="${esc(f.qty)}" placeholder="Qty"
+                            oninput="rcModalFilters[${idx}].qty=this.value"
+                            class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-mono">
+                    </div>
+                    <div class="${rcModalFilters.length > 1 ? 'col-span-2 sm:col-span-2' : 'col-span-3 sm:col-span-3'} flex items-center">
+                        <label class="inline-flex items-center gap-1.5 cursor-pointer font-bold text-slate-700 text-[11px]">
+                            <input type="checkbox" ${f.washable ? 'checked' : ''} onchange="rcModalFilters[${idx}].washable=this.checked; renderRcFilters();" class="rounded text-blue-600">
+                            <span>Washable</span>
+                        </label>
+                    </div>
+                    ${rcModalFilters.length > 1 ? `
+                        <button type="button" onclick="removeRcFilterRow(${idx})" class="col-span-1 p-2 rounded-lg text-rose-600 hover:bg-rose-100 flex justify-center">
+                            <i class="fa-solid fa-trash-can"></i>
+                        </button>
+                    ` : ''}
+                </div>
+                ${(f.type || '') === 'Special' ? `
+                    <div>
+                        <input type="text" value="${esc(f.specialType || '')}" placeholder="Specify special filter type (e.g., Carbon, Bag, Custom Frame)..."
+                            oninput="rcModalFilters[${idx}].specialType=this.value"
+                            class="w-full rounded-xl border border-blue-300 bg-blue-50/40 px-3 py-2">
+                    </div>
+                ` : ''}
+            </div>
+        `).join('');
+    }
+
+    function addRcFilterRow() {
+        if (rcModalFilters.length >= 4) return;
+        rcModalFilters.push({ size: '', type: 'MERV 8', specialType: '', washable: false, qty: '' });
+        renderRcFilters();
+    }
+
+    function removeRcFilterRow(idx) {
+        if (rcModalFilters.length > 1) {
+            rcModalFilters.splice(idx, 1);
+            renderRcFilters();
+        }
+    }
+
+    function renderRcBelts() {
+        const wrap = document.getElementById('rc-belts-wrap');
+        const addBtn = document.getElementById('rc-add-belt-btn');
+        if (addBtn) addBtn.classList.toggle('hidden', rcModalBelts.length >= 4);
+        if (!wrap) return;
+
+        wrap.innerHTML = rcModalBelts.map((b, idx) => `
+            <div class="grid grid-cols-12 gap-2 items-center">
+                <div class="col-span-8">
+                    <input type="text" value="${esc(b.size)}" placeholder="e.g., A48, BX52"
+                        oninput="this.value=this.value.toUpperCase().replace(/-/g,''); rcModalBelts[${idx}].size=this.value;"
+                        class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono uppercase">
+                </div>
+                <div class="${rcModalBelts.length > 1 ? 'col-span-3' : 'col-span-4'}">
+                    <input type="number" min="0" value="${esc(b.qty)}" placeholder="Qty"
+                        oninput="rcModalBelts[${idx}].qty=this.value"
+                        class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-mono">
+                </div>
+                ${rcModalBelts.length > 1 ? `
+                    <button type="button" onclick="removeRcBeltRow(${idx})" class="col-span-1 p-2 rounded-lg text-rose-600 hover:bg-rose-100 flex justify-center">
+                        <i class="fa-solid fa-trash-can"></i>
+                    </button>
+                ` : ''}
+            </div>
+        `).join('');
+    }
+
+    function addRcBeltRow() {
+        if (rcModalBelts.length >= 4) return;
+        rcModalBelts.push({ size: '', qty: '' });
+        renderRcBelts();
+    }
+
+    function removeRcBeltRow(idx) {
+        if (rcModalBelts.length > 1) {
+            rcModalBelts.splice(idx, 1);
+            renderRcBelts();
+        }
     }
 
     async function handleChangePlateUpload(event) {
@@ -1382,31 +1631,72 @@
 
     async function submitEquipmentChange() {
         const eq = currentEquipment || {};
+
+        // Validate & clean filters
+        const cleanedFilters = [];
+        for (const f of rcModalFilters) {
+            const size = formatFilterSize(f.size);
+            const qty = String(f.qty || '').trim();
+            const type = f.type || 'MERV 8';
+            const specialType = type === 'Special' ? String(f.specialType || '').trim() : '';
+            const washable = Boolean(f.washable);
+            if (!size && !qty && !washable && !specialType) continue;
+            if (size && !isValidFilterSize(size)) {
+                return showToast(`Invalid filter size "${size}". Use format ##x##x# (up to 3 decimals per dimension).`, 'error');
+            }
+            if (type === 'Special' && !specialType && (size || qty || washable)) {
+                return showToast('Please specify the special filter type in the free-text box.', 'error');
+            }
+            cleanedFilters.push({ size, type, specialType, washable, qty });
+        }
+
+        // Clean belts
+        const cleanedBelts = rcModalBelts
+            .map(b => ({ size: formatBeltSize(b.size), qty: String(b.qty || '').trim() }))
+            .filter(b => b.size || b.qty);
+
+        const oldFiltersList = getRcUnitFiltersList(eq);
+        const oldBeltsList = getRcUnitBeltsList(eq);
+
+        const f1 = cleanedFilters[0] || null;
+        const b1 = cleanedBelts[0] || null;
+
         const oldValues = {
             Manufacturer: eq.Manufacturer || '',
             Model: eq.Model || '',
             Serial: eq.Serial || '',
             Location: eq.Equipment_Location || eq.Location || '',
             Area_Served: eq.Area_Served || '',
-            Filter_Size: eq.Filter_1_Size_Type || eq.Filter_Size || '',
-            Filter_Qty: eq.Filter_1_Qty || eq.Filter_Qty || '',
-            Belt_Size: eq.Belt_1_Size || eq.Belt_Size || '',
-            Belt_Qty: eq.Belt_1_Qty || eq.Belt_Qty || ''
+            Filters: formatRcFiltersSummary(oldFiltersList),
+            Belts: formatRcBeltsSummary(oldBeltsList),
+            Filter_Belt_Notes: eq.Filter_Belt_Notes || '',
+            Filter_Size: oldFiltersList[0] ? formatFilterLabel(oldFiltersList[0]) : (eq.Filter_1_Size_Type || eq.Filter_Size || ''),
+            Filter_Qty: oldFiltersList[0]?.qty || eq.Filter_1_Qty || eq.Filter_Qty || '',
+            Belt_Size: oldBeltsList[0]?.size || eq.Belt_1_Size || eq.Belt_Size || '',
+            Belt_Qty: oldBeltsList[0]?.qty || eq.Belt_1_Qty || eq.Belt_Qty || '',
+            Additional_Materials_Required: getEqAdditionalMaterialsText(eq)
         };
         const newValues = {
-            Manufacturer: document.getElementById('rc-make').value.trim(),
-            Model: document.getElementById('rc-model').value.trim(),
-            Serial: document.getElementById('rc-serial').value.trim(),
-            Location: document.getElementById('rc-location').value.trim(),
-            Area_Served: document.getElementById('rc-area-served').value.trim(),
-            Filter_Size: document.getElementById('rc-fsize').value.trim(),
-            Filter_Qty: document.getElementById('rc-fqty').value.trim(),
-            Belt_Size: document.getElementById('rc-bsize').value.trim(),
-            Belt_Qty: document.getElementById('rc-bqty').value.trim()
+            Manufacturer: formatUpperCode(document.getElementById('rc-make').value),
+            Model: formatUpperCode(document.getElementById('rc-model').value),
+            Serial: formatUpperCode(document.getElementById('rc-serial').value),
+            Location: formatLocationCase(document.getElementById('rc-location').value),
+            Area_Served: formatLocationCase(document.getElementById('rc-area-served').value),
+            Filters: formatRcFiltersSummary(cleanedFilters),
+            Belts: formatRcBeltsSummary(cleanedBelts),
+            Filter_Belt_Notes: document.getElementById('rc-fb-notes').value.trim(),
+            Filter_Size: f1 ? formatFilterLabel(f1) : '',
+            Filter_Qty: f1?.qty || '',
+            Belt_Size: b1?.size || '',
+            Belt_Qty: b1?.qty || '',
+            Additional_Materials_Required: document.getElementById('rc-addl-materials').value.trim()
         };
         const techNote = document.getElementById('rc-note').value.trim();
 
-        const hasFieldChange = Object.keys(oldValues).some(k => String(oldValues[k]).trim() !== String(newValues[k]).trim());
+        const hasFieldChange = Object.keys(oldValues).some(k => String(oldValues[k]).trim() !== String(newValues[k]).trim())
+            || JSON.stringify(oldFiltersList) !== JSON.stringify(cleanedFilters)
+            || JSON.stringify(oldBeltsList) !== JSON.stringify(cleanedBelts);
+
         if (!hasFieldChange && !pendingChangePlatePhoto && !techNote) {
             return showToast('Make at least one change, add a note, or attach a data plate photo.', 'warning');
         }
@@ -1424,6 +1714,10 @@
                 equipmentType: localUnit.equipmentType,
                 oldValues,
                 newValues,
+                oldFilters: oldFiltersList,
+                newFilters: cleanedFilters,
+                oldBelts: oldBeltsList,
+                newBelts: cleanedBelts,
                 dataPlatePhoto: pendingChangePlatePhoto || '',
                 techNote,
                 submittedBy: window.currentUserProfile?.name || 'Technician',
@@ -1441,7 +1735,9 @@
        ===================================================================== */
     let _postInspectionFails = [];
     let _partsFormRows = [];
+    let _partsFormPhotos = [];
     let _selectedWoRequestType = '';
+    let _lastSubmittedRequest = null;
 
     function getVisibleFailedTasks() {
         const oilSelected = typeof isOilFuelSelected === 'function' ? isOilFuelSelected() : true;
@@ -1610,6 +1906,7 @@
     function openPartsRequestModal() {
         const ctx = getPostInspectionContext();
         _partsFormRows = [{ description: '', qty: '1', partNumber: '' }];
+        _partsFormPhotos = [];
 
         const body = `
             <div class="space-y-4 text-xs">
@@ -1647,15 +1944,15 @@
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Make *</label>
-                            <input id="pr-make" type="text" value="${esc(ctx.make)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                            <input id="pr-make" type="text" value="${esc(formatUpperCode(ctx.make))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Model *</label>
-                            <input id="pr-model" type="text" value="${esc(ctx.model)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                            <input id="pr-model" type="text" value="${esc(formatUpperCode(ctx.model))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Serial # *</label>
-                            <input id="pr-serial" type="text" value="${esc(ctx.serial)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                            <input id="pr-serial" type="text" value="${esc(formatUpperCode(ctx.serial))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                     </div>
                 </div>
@@ -1706,6 +2003,20 @@
                     </div>
                 </div>
 
+                <div class="space-y-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 block">Attach Photos (Optional)</span>
+                            <span class="text-[10px] text-slate-500">Saved to the Parts Queue with 1-click download/share for email.</span>
+                        </div>
+                        <label class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer">
+                            <i class="fa-solid fa-camera mr-1"></i>Add Photo(s)
+                            <input type="file" accept="image/*" multiple capture="environment" class="hidden" onchange="handlePartsPhotoUpload(event)">
+                        </label>
+                    </div>
+                    <div id="pr-photos-wrap" class="flex flex-wrap gap-2"></div>
+                </div>
+
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Additional Comments (Optional)</label>
                     <textarea id="pr-comments" rows="3" placeholder="Any extra details, vendor info, or site notes..." class="w-full rounded-xl border border-slate-300 p-2.5"></textarea>
@@ -1724,6 +2035,7 @@
 
         openModal(`Parts Request — ${ctx.equipmentTag}`, body, footer, 'max-w-2xl');
         renderPartsRequestRows();
+        renderPartsPhotos();
     }
 
     function onSelectPartsBilling(choice) {
@@ -1779,6 +2091,45 @@
         renderPartsRequestRows();
     }
 
+    function renderPartsPhotos() {
+        const wrap = document.getElementById('pr-photos-wrap');
+        if (!wrap) return;
+        if (_partsFormPhotos.length === 0) {
+            wrap.innerHTML = `<span class="text-[11px] text-slate-400">No photos attached.</span>`;
+            return;
+        }
+        wrap.innerHTML = _partsFormPhotos.map((src, idx) => `
+            <div class="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 bg-white">
+                <button type="button" onclick="viewUnitPhoto('Parts Request Photo', _partsFormPhotos[${idx}])" class="w-full h-full">
+                    <img src="${src}" alt="Parts Photo" class="w-full h-full object-cover">
+                </button>
+                <button type="button" onclick="removePartsPhoto(${idx})" class="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] flex items-center justify-center shadow">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+        `).join('');
+    }
+
+    async function handlePartsPhotoUpload(event) {
+        const files = Array.from(event.target.files || []);
+        event.target.value = '';
+        if (!files.length) return;
+        for (const file of files) {
+            try {
+                const dataUrl = await compressImageToDataUrl(file, 900, 0.72);
+                _partsFormPhotos.push(dataUrl);
+            } catch {
+                showToast(`Could not process ${file.name}.`, 'error');
+            }
+        }
+        renderPartsPhotos();
+    }
+
+    function removePartsPhoto(idx) {
+        _partsFormPhotos.splice(idx, 1);
+        renderPartsPhotos();
+    }
+
     async function submitPartsRequestForm() {
         const errEl = document.getElementById('pr-form-err');
         const showErr = (msg) => {
@@ -1793,9 +2144,9 @@
         const contactName = String(document.getElementById('pr-contact-name')?.value || '').trim();
         const contactEmail = String(document.getElementById('pr-contact-email')?.value || '').trim();
         const contactPhone = String(document.getElementById('pr-contact-phone')?.value || '').trim();
-        const make = String(document.getElementById('pr-make')?.value || '').trim();
-        const model = String(document.getElementById('pr-model')?.value || '').trim();
-        const serial = String(document.getElementById('pr-serial')?.value || '').trim();
+        const make = formatUpperCode(document.getElementById('pr-make')?.value || '');
+        const model = formatUpperCode(document.getElementById('pr-model')?.value || '');
+        const serial = formatUpperCode(document.getElementById('pr-serial')?.value || '');
 
         const tmChecked = Boolean(document.getElementById('pr-billing-tm')?.checked);
         const quoteChecked = Boolean(document.getElementById('pr-billing-quote')?.checked);
@@ -1831,13 +2182,16 @@
             const nameplateChanged = await syncNameplateChangesToQueue(ctx, make, model, serial, 'Parts Request');
             const now = new Date().toISOString();
 
-            await db.collection('partsRequests').add({
+            const techEmail = String(window.currentUserProfile?.email || '').trim();
+            const recordData = {
                 status: 'Pending',
+                emailStatus: 'Pending',
                 dateSubmitted: ctx.date,
                 createdAt: now,
                 updatedAt: now,
                 techName: ctx.techName,
                 techId: ctx.techId,
+                techEmail,
                 woId: ctx.woId,
                 woNumber: ctx.woNumber,
                 siteKey: ctx.siteKey,
@@ -1854,6 +2208,7 @@
                 approvalType: tmChecked ? 'T&M Approved' : 'Quote Required',
                 laborEstimate: quoteChecked ? laborEstimate : '',
                 parts: cleanedParts,
+                photos: [..._partsFormPhotos],
                 rushShippingApproved: Boolean(document.getElementById('pr-rush')?.checked),
                 redTagWarningIssued: Boolean(document.getElementById('pr-red-warn')?.checked),
                 redTagShutdownIssued: Boolean(document.getElementById('pr-red-shut')?.checked),
@@ -1864,16 +2219,21 @@
                 })),
                 nameplateChangeSubmitted: nameplateChanged,
                 officeNotes: []
-            });
+            };
+            const emailPayload = buildPartsRequestEmailPayload(recordData, techEmail);
+            recordData.emailSubject = emailPayload.subject;
+            recordData.emailBody = emailPayload.body;
+
+            const docRef = await db.collection('partsRequests').add(recordData);
 
             showToast(
                 nameplateChanged
-                    ? 'Parts Request submitted to Office & nameplate update sent to Change Queue.'
-                    : 'Parts Request submitted to Office.',
+                    ? 'Parts Request submitted & nameplate update sent to Change Queue.'
+                    : 'Parts Request submitted.',
                 'success',
                 4000
             );
-            openPostInspectionNextStepsModal();
+            openRequestConfirmationModal('parts', docRef.id, recordData);
         } catch (err) {
             showErr(err.message || 'Failed to submit Parts Request.');
             if (btn) btn.disabled = false;
@@ -1960,15 +2320,15 @@
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Make *</label>
-                            <input id="wor-make" type="text" value="${esc(ctx.make)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                            <input id="wor-make" type="text" value="${esc(formatUpperCode(ctx.make))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Model *</label>
-                            <input id="wor-model" type="text" value="${esc(ctx.model)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                            <input id="wor-model" type="text" value="${esc(formatUpperCode(ctx.model))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                         <div>
                             <label class="block font-bold text-slate-700 mb-1">Serial # *</label>
-                            <input id="wor-serial" type="text" value="${esc(ctx.serial)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                            <input id="wor-serial" type="text" value="${esc(formatUpperCode(ctx.serial))}" oninput="this.value=this.value.toUpperCase();" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                         </div>
                     </div>
                 </div>
@@ -2022,9 +2382,9 @@
         const contactName = String(document.getElementById('wor-contact-name')?.value || '').trim();
         const contactEmail = String(document.getElementById('wor-contact-email')?.value || '').trim();
         const contactPhone = String(document.getElementById('wor-contact-phone')?.value || '').trim();
-        const make = String(document.getElementById('wor-make')?.value || '').trim();
-        const model = String(document.getElementById('wor-model')?.value || '').trim();
-        const serial = String(document.getElementById('wor-serial')?.value || '').trim();
+        const make = formatUpperCode(document.getElementById('wor-make')?.value || '');
+        const model = formatUpperCode(document.getElementById('wor-model')?.value || '');
+        const serial = formatUpperCode(document.getElementById('wor-serial')?.value || '');
         const approvedBy = String(document.getElementById('wor-approved-by')?.value || '').trim();
         const customerPo = String(document.getElementById('wor-po')?.value || '').trim();
         const scopeNotes = String(document.getElementById('wor-scope')?.value || '').trim();
@@ -2078,7 +2438,8 @@
                 failLines
             ].join('\n');
 
-            await db.collection('woRequests').add({
+            const techEmail = String(window.currentUserProfile?.email || '').trim();
+            const woReqData = {
                 status: 'Pending',
                 emailStatus: 'Pending',
                 requestType: _selectedWoRequestType,
@@ -2087,6 +2448,7 @@
                 updatedAt: now,
                 techName: ctx.techName,
                 techId: ctx.techId,
+                techEmail,
                 woId: ctx.woId,
                 woNumber: ctx.woNumber,
                 siteKey: ctx.siteKey,
@@ -2111,7 +2473,8 @@
                 emailSubject,
                 emailBody,
                 officeNotes: []
-            });
+            };
+            const docRef = await db.collection('woRequests').add(woReqData);
 
             showToast(
                 nameplateChanged
@@ -2120,11 +2483,88 @@
                 'success',
                 4000
             );
-            openPostInspectionNextStepsModal();
+            openRequestConfirmationModal('wo', docRef.id, woReqData);
         } catch (err) {
             showErr(err.message || 'Failed to submit Work Order request.');
             if (btn) btn.disabled = false;
         }
+    }
+
+    /* ---------------------- REQUEST CONFIRMATION MODAL ---------------------- */
+    function openRequestConfirmationModal(kind, docId, recordData) {
+        _lastSubmittedRequest = { kind, docId, recordData };
+        const isParts = kind === 'parts';
+        const photosCount = isParts && Array.isArray(recordData.photos) ? recordData.photos.length : 0;
+        const ccEmail = recordData.techEmail || window.currentUserProfile?.email || '';
+
+        const body = `
+            <div class="space-y-4 text-xs">
+                <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 flex items-start gap-3">
+                    <i class="fa-solid fa-circle-check text-emerald-600 text-lg mt-0.5 shrink-0"></i>
+                    <div class="space-y-1">
+                        <div class="font-extrabold text-sm">${isParts ? 'Parts Request Saved!' : 'Work Order Request Saved!'}</div>
+                        <p class="text-emerald-900">
+                            Saved for <strong>${esc(recordData.siteName || recordData.siteKey)}</strong> (<span class="font-mono font-bold">${esc(recordData.equipmentTag)}</span>).
+                            Click below to send the dispatch email to <strong class="font-mono">${esc(DISPATCH_EMAIL)}</strong>${ccEmail ? ` (CC: <span class="font-mono">${esc(ccEmail)}</span>)` : ''}.
+                        </p>
+                    </div>
+                </div>
+
+                ${photosCount > 0 ? `
+                    <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+                        <span><i class="fa-solid fa-camera text-indigo-600 mr-1.5"></i><strong>${photosCount} photo${photosCount === 1 ? '' : 's'}</strong> saved to the Parts Queue.</span>
+                        <button type="button" onclick="downloadLastSubmittedPhotos()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold">
+                            <i class="fa-solid fa-share-from-square mr-1.5"></i>Download / Share Photos
+                        </button>
+                    </div>
+                ` : ''}
+
+                <div class="space-y-2.5 pt-1">
+                    <button type="button" onclick="emailLastSubmittedRequest()" class="w-full flex items-center justify-center gap-2 px-4 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-sm transition">
+                        <i class="fa-solid fa-envelope"></i>
+                        <span>Email Dispatch (${esc(DISPATCH_EMAIL)})</span>
+                    </button>
+
+                    <button type="button" onclick="openPostInspectionNextStepsModal()" class="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold transition">
+                        <span>Back to Next Steps</span>
+                    </button>
+                </div>
+            </div>
+        `;
+
+        openModal(isParts ? 'Send Parts Request Email' : 'Send Work Order Request Email', body, '', 'max-w-lg');
+    }
+
+    async function emailLastSubmittedRequest() {
+        if (!_lastSubmittedRequest) return;
+        const { kind, docId, recordData } = _lastSubmittedRequest;
+        const col = kind === 'parts' ? 'partsRequests' : 'woRequests';
+        const myEmail = window.currentUserProfile?.email || '';
+        const payload = kind === 'parts'
+            ? buildPartsRequestEmailPayload(recordData, myEmail)
+            : buildWoRequestEmailPayload(recordData, myEmail);
+
+        openDispatchEmail(payload);
+
+        try {
+            await db.collection(col).doc(docId).update({
+                emailStatus: 'Sent',
+                emailedTo: DISPATCH_EMAIL,
+                emailedCc: payload.cc || '',
+                emailedBy: window.currentUserProfile?.name || 'Technician',
+                emailedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            });
+            showToast(`Opened email to ${DISPATCH_EMAIL}.`, 'success');
+        } catch (err) {
+            console.error(err);
+        }
+    }
+
+    function downloadLastSubmittedPhotos() {
+        if (!_lastSubmittedRequest?.recordData?.photos) return;
+        const r = _lastSubmittedRequest.recordData;
+        shareOrDownloadRequestPhotos(r.photos, `${r.equipmentTag || 'parts'}_request`);
     }
 
     /* =====================================================================

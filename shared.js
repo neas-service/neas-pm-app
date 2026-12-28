@@ -92,6 +92,14 @@ const MASTER_REFRIGERANTS = [
     'R-422B'
 ];
 
+const MASTER_FUEL_SOURCES = [
+    'Natural Gas',
+    'Propane',
+    'Fuel Oil',
+    'Electric',
+    'Hot Water/Glycol'
+];
+
 const TASK_COMPONENT_OPTIONS = ['', 'Outdoor', 'Indoor', 'Condenser', 'Evaporator'];
 
 function getCompanyLogoSvg(cls = 'h-10') {
@@ -118,7 +126,7 @@ function injectGlobalUiStyles() {
             html {
                 font-size: 18px;
             }
-            #main-content button,
+            #main-content button:not(.neas-search-clear-btn),
             #main-content a[class*="px-"],
             #main-content select,
             #main-content input[type="text"],
@@ -126,7 +134,7 @@ function injectGlobalUiStyles() {
             #main-content input[type="email"],
             #main-content input[type="number"],
             #main-content label[class*="cursor-pointer"],
-            #modal-backdrop button,
+            #modal-backdrop button:not(.neas-search-clear-btn),
             #modal-backdrop select,
             #modal-backdrop input[type="text"],
             #modal-backdrop input[type="date"],
@@ -211,6 +219,22 @@ function formatTitleCase(val) {
         .replace(/(^|[\s\-'])([a-zA-Z])/g, (_, sep, ch) => sep + ch.toUpperCase());
 }
 
+/**
+ * Formats Location / Area Served as Title Case while preserving ALL CAPS words/acronyms
+ * (e.g., "main roof" -> "Main Roof", "MECH ROOM" -> "MECH ROOM", "2nd floor IT closet" -> "2nd Floor IT Closet").
+ */
+function formatLocationCase(val) {
+    const cleaned = String(val || '').trim().replace(/\s+/g, ' ');
+    if (!cleaned) return '';
+    return cleaned.split(' ').map(word => {
+        if (/[A-Z]/.test(word) && word === word.toUpperCase()) {
+            return word;
+        }
+        return word.replace(/(^|[\-\/'])([a-zA-Z])/g, (_, sep, ch) => sep + ch.toUpperCase())
+            .replace(/([a-zA-Z])([A-Z]+)/g, (_, first, rest) => first + rest.toLowerCase());
+    }).join(' ');
+}
+
 function formatPhone(val) {
     const digits = String(val || '').replace(/\D/g, '').slice(0, 10);
     if (!digits) return '';
@@ -234,9 +258,15 @@ function isValidFilterSize(val) {
 
 function parseFilterSizeAndType(raw) {
     const str = String(raw || '').trim();
-    if (!str) return { size: '', type: 'MERV 8' };
-    let type = 'MERV 8';
+    if (!str) return { size: '', type: 'MERV 8', specialType: '', washable: false };
+    let washable = false;
     let remainder = str;
+    if (/\bwashable\b/i.test(remainder)) {
+        washable = true;
+        remainder = remainder.replace(/\bwashable\b/ig, '').trim();
+    }
+    let type = 'MERV 8';
+    let specialType = '';
     for (const opt of MASTER_FILTER_TYPES) {
         const re = new RegExp(`\\b${opt.replace(/\s+/g, '\\s*')}\\b`, 'i');
         if (re.test(remainder)) {
@@ -245,7 +275,82 @@ function parseFilterSizeAndType(raw) {
             break;
         }
     }
-    return { size: formatFilterSize(remainder), type };
+    const size = formatFilterSize(remainder);
+    if (type === 'Special') {
+        const leftover = remainder.replace(size, '').replace(/^[\s\-:(]+|[\s\-:)]+$/g, '').trim();
+        if (leftover) specialType = leftover;
+    }
+    return { size, type, specialType, washable };
+}
+
+function formatFilterLabel(f) {
+    if (!f) return '';
+    const size = String(f.size || '').trim();
+    const isWashable = Boolean(f.washable);
+    const type = String(f.type || '').trim();
+    const special = String(f.specialType || '').trim();
+
+    const parts = [];
+    if (size) parts.push(size);
+    if (isWashable) parts.push('Washable');
+    if (type === 'Special') {
+        parts.push(special ? `Special (${special})` : 'Special');
+    } else if (type && (!isWashable || size || type !== 'MERV 8')) {
+        parts.push(type);
+    }
+    return parts.join(' ').trim();
+}
+
+function levenshteinDistance(a, b) {
+    const s = String(a || '');
+    const t = String(b || '');
+    const m = s.length;
+    const n = t.length;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = 0; i <= m; i++) dp[i][0] = i;
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+        for (let j = 1; j <= n; j++) {
+            const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+            dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+        }
+    }
+    return dp[m][n];
+}
+
+function getManufacturerSuggestions(inputVal, refList, maxResults = 6) {
+    const q = formatUpperCode(inputVal);
+    if (!q || !Array.isArray(refList) || refList.length === 0) return [];
+    const scored = refList
+        .map(m => formatUpperCode(m))
+        .filter(Boolean)
+        .map(candidate => {
+            if (candidate === q) return { name: candidate, score: 100 };
+            if (candidate.startsWith(q) || q.startsWith(candidate)) return { name: candidate, score: 90 - Math.abs(candidate.length - q.length) };
+            if (candidate.includes(q) || q.includes(candidate)) return { name: candidate, score: 75 - Math.abs(candidate.length - q.length) };
+            const dist = levenshteinDistance(q, candidate);
+            const maxLen = Math.max(q.length, candidate.length);
+            const ratio = 1 - (dist / maxLen);
+            if (dist <= 2 || ratio >= 0.5) {
+                return { name: candidate, score: Math.round(ratio * 70) };
+            }
+            return null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+
+    const unique = [];
+    const seen = new Set();
+    for (const s of scored) {
+        if (!seen.has(s.name)) {
+            seen.add(s.name);
+            unique.push(s.name);
+        }
+        if (unique.length >= maxResults) break;
+    }
+    return unique;
 }
 
 function getSeasonalInspectionLabel(dateOrMonth) {
@@ -289,9 +394,9 @@ function formatSiteAddress(site) {
 function getSiteContacts(site) {
     if (!site) return [];
     const list = [];
-    const pName = String(site.Primary_Contact_Name || site.primaryContactName || '').trim();
-    const pPhone = String(site.Primary_Contact_Phone || site.primaryContactPhone || '').trim();
-    const pEmail = String(site.Primary_Contact_Email || site.primaryContactEmail || '').trim();
+    const pName = String(site.Primary_Contact_Name || site.primaryContactName || site.Contact_Name || '').trim();
+    const pPhone = String(site.Primary_Contact_Phone || site.primaryContactPhone || site.Contact_Phone || '').trim();
+    const pEmail = String(site.Primary_Contact_Email || site.primaryContactEmail || site.Contact_Email || '').trim();
     if (pName || pPhone || pEmail) {
         list.push({ name: pName, phone: pPhone, email: pEmail, isPrimary: true });
     }
@@ -332,6 +437,103 @@ function isAdmin() {
 function isHomePage() {
     const p = (window.location.pathname || '').toLowerCase();
     return p.endsWith('/home.html') || p === 'home.html';
+}
+
+/* =========================================================================
+   GLOBAL SEARCH INPUT CLEAR BUTTON (ALL PAGES & MODALS)
+   ========================================================================= */
+function setupGlobalSearchClearButtons() {
+    if (window._neasSearchClearInitialized) return;
+    window._neasSearchClearInitialized = true;
+
+    const isSearchInput = (el) => {
+        if (!el || el.tagName !== 'INPUT') return false;
+        if (el.dataset.noClear === 'true') return false;
+        const t = (el.type || 'text').toLowerCase();
+        if (t !== 'text' && t !== 'search') return false;
+        const id = (el.id || '').toLowerCase();
+        const ph = (el.placeholder || '').toLowerCase();
+        return t === 'search' || id.includes('search') || ph.includes('search');
+    };
+
+    const enhanceInput = (input) => {
+        if (!isSearchInput(input)) return;
+        if (input.parentElement?.classList.contains('neas-search-wrap')) {
+            const btn = input.parentElement.querySelector('.neas-search-clear-btn');
+            if (btn) btn.classList.toggle('hidden', !input.value);
+            return;
+        }
+        if (!input.parentNode) return;
+
+        const wrap = document.createElement('span');
+        wrap.className = 'neas-search-wrap relative inline-flex items-center';
+
+        // Transfer layout/width classes from the input to the wrapper so layout stays identical
+        const layoutRe = /^(w-|sm:w-|md:w-|lg:w-|xl:w-|flex-|min-w-|max-w-|col-span-|sm:col-span-)/;
+        const classes = Array.from(input.classList);
+        let hasWidthClass = false;
+        classes.forEach(cls => {
+            if (layoutRe.test(cls)) {
+                wrap.classList.add(cls);
+                input.classList.remove(cls);
+                hasWidthClass = true;
+            }
+        });
+        if (!hasWidthClass) wrap.classList.add('w-full');
+
+        input.classList.add('w-full', 'pr-8');
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.tabIndex = -1;
+        btn.title = 'Clear search';
+        btn.setAttribute('aria-label', 'Clear search');
+        btn.className = 'neas-search-clear-btn absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-slate-200 hover:bg-slate-300 text-slate-600 hover:text-slate-900 flex items-center justify-center text-[10px] transition' + (input.value ? '' : ' hidden');
+        btn.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+
+        btn.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+        });
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            input.value = '';
+            btn.classList.add('hidden');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.focus();
+        });
+
+        input.parentNode.insertBefore(wrap, input);
+        wrap.appendChild(input);
+        wrap.appendChild(btn);
+    };
+
+    const scanAll = (root = document) => {
+        if (!root || !root.querySelectorAll) return;
+        root.querySelectorAll('input').forEach(enhanceInput);
+    };
+
+    document.addEventListener('input', (e) => {
+        const target = e.target;
+        if (target?.tagName === 'INPUT' && target.parentElement?.classList.contains('neas-search-wrap')) {
+            const btn = target.parentElement.querySelector('.neas-search-clear-btn');
+            if (btn) btn.classList.toggle('hidden', !target.value);
+        }
+    }, true);
+
+    const observer = new MutationObserver(() => {
+        scanAll(document.body);
+    });
+
+    if (document.body) {
+        scanAll(document.body);
+        observer.observe(document.body, { childList: true, subtree: true });
+    } else {
+        window.addEventListener('DOMContentLoaded', () => {
+            scanAll(document.body);
+            observer.observe(document.body, { childList: true, subtree: true });
+        });
+    }
 }
 
 /* =========================================================================
@@ -817,6 +1019,7 @@ function renderAppShell({ activePage, title, subtitle, adminOnly, onReady }) {
     `;
 
     setupReturnToTopButton();
+    setupGlobalSearchClearButtons();
     subscribeSidebarBadges();
 
     if (adminOnly && !admin) {

@@ -102,6 +102,166 @@ const MASTER_FUEL_SOURCES = [
 
 const TASK_COMPONENT_OPTIONS = ['', 'Outdoor', 'Indoor', 'Condenser', 'Evaporator'];
 
+const DISPATCH_EMAIL = 'neairdispatch@neair.com';
+
+function buildPartsRequestEmailPayload(pr, fallbackCc = '') {
+    const flags = [];
+    if (pr.redTagShutdownIssued) flags.push('RED TAG SHUTDOWN ISSUED');
+    if (pr.redTagWarningIssued) flags.push('RED TAG WARNING ISSUED');
+    if (pr.rushShippingApproved) flags.push('RUSH SHIPPING APPROVED');
+
+    const subjectPrefixes = [];
+    if (pr.redTagShutdownIssued || pr.redTagWarningIssued) subjectPrefixes.push('RED TAG');
+    if (pr.rushShippingApproved) subjectPrefixes.push('URGENT');
+    const prefixStr = subjectPrefixes.length ? `${subjectPrefixes.join(' - ')} - ` : '';
+
+    const subject = `${prefixStr}Parts Request — ${pr.siteName || pr.siteKey || ''} — ${pr.equipmentTag || ''} (WO #${pr.woNumber || '—'})`;
+
+    const partsLines = (pr.parts || []).map((p, idx) =>
+        `${idx + 1}. ${p.description} | Qty: ${p.qty}${p.partNumber ? ` | Part #: ${p.partNumber}` : ''}`
+    ).join('\n') || 'None listed';
+
+    const failLines = (pr.failedTasks || []).map(f =>
+        `- ${f.taskDescription || 'Failed Task'}${f.notes ? ': ' + f.notes : ''}`
+    ).join('\n');
+
+    const photosCount = Array.isArray(pr.photos) ? pr.photos.length : 0;
+
+    const lines = [
+        'PARTS REQUEST',
+        flags.length ? `FLAGS: ${flags.join(' | ')}` : null,
+        `Status: ${pr.status || 'Pending'}`,
+        `Date Submitted: ${pr.dateSubmitted || formatDate(pr.createdAt)}`,
+        `Technician: ${pr.techName || 'Technician'}`,
+        `Original PM WO #: ${pr.woNumber || '—'}`,
+        '',
+        'SITE & CONTACT',
+        `Site: ${pr.siteName || pr.siteKey || '—'}`,
+        `Contact: ${pr.contactName || '—'} | ${pr.contactEmail || '—'} | ${pr.contactPhone || '—'}`,
+        '',
+        'EQUIPMENT',
+        `Tag: ${pr.equipmentTag || '—'} (${pr.equipmentType || '—'})`,
+        `Make / Model / Serial: ${pr.make || '—'} / ${pr.model || '—'} / ${pr.serial || '—'}`,
+        '',
+        'APPROVAL',
+        `Type: ${pr.approvalType || '—'}`,
+        pr.laborEstimate ? `Labor Estimate: ${pr.laborEstimate}` : null,
+        '',
+        'PARTS NEEDED',
+        partsLines,
+        '',
+        `PHOTOS: ${photosCount > 0 ? `Yes (${photosCount} attached in Parts Queue)` : 'No'}`
+    ];
+
+    if (String(pr.comments || '').trim()) {
+        lines.push('', 'ADDITIONAL COMMENTS', String(pr.comments).trim());
+    }
+    if (failLines) {
+        lines.push('', 'FAILED PM TASK(S)', failLines);
+    }
+
+    const body = lines.filter(l => l !== null && l !== undefined).join('\n');
+    const cc = String(pr.techEmail || fallbackCc || '').trim();
+    return { to: DISPATCH_EMAIL, cc, subject, body };
+}
+
+function buildWoRequestEmailPayload(r, fallbackCc = '') {
+    const subject = r.emailSubject || `New Work Order Request (${r.requestType || 'Repair Approved'}) — ${r.siteName || r.siteKey || ''} — ${r.equipmentTag || ''}`;
+    const cc = String(r.techEmail || fallbackCc || '').trim();
+
+    if (r.emailBody) {
+        return { to: DISPATCH_EMAIL, cc, subject, body: r.emailBody };
+    }
+
+    const failLines = (r.failedTasks || []).map(f =>
+        `- ${f.taskDescription || 'Failed Task'}${f.notes ? ': ' + f.notes : ''}`
+    ).join('\n');
+
+    const lines = [
+        'NEW WORK ORDER REQUEST — REPAIR APPROVED',
+        `Request Type: ${r.requestType || '—'}`,
+        `Date: ${r.dateSubmitted || formatDate(r.createdAt)}`,
+        `Technician: ${r.techName || 'Technician'}`,
+        `Original PM WO #: ${r.woNumber || '—'}`,
+        '',
+        'SITE & CONTACT',
+        `Site: ${r.siteName || r.siteKey || '—'}`,
+        `Contact: ${r.contactName || '—'} | ${r.contactEmail || '—'} | ${r.contactPhone || '—'}`,
+        '',
+        'EQUIPMENT',
+        `Tag: ${r.equipmentTag || '—'} (${r.equipmentType || '—'})`,
+        `Make / Model / Serial: ${r.make || '—'} / ${r.model || '—'} / ${r.serial || '—'}`,
+        '',
+        'APPROVAL & SCOPE',
+        `Approved By: ${r.approvedBy || '—'}`,
+        `Customer PO #: ${r.customerPo || 'None provided'}`,
+        `Scope / Repair Notes: ${r.scopeNotes || '—'}`
+    ];
+
+    if (failLines) {
+        lines.push('', 'FAILED PM TASK(S)', failLines);
+    }
+
+    const body = lines.filter(l => l !== null && l !== undefined).join('\n');
+    return { to: DISPATCH_EMAIL, cc, subject, body };
+}
+
+function openDispatchEmail({ to = DISPATCH_EMAIL, cc = '', subject = '', body = '' }) {
+    const params = [];
+    if (String(cc || '').trim()) params.push(`cc=${encodeURIComponent(String(cc).trim())}`);
+    if (subject) params.push(`subject=${encodeURIComponent(subject)}`);
+    if (body) params.push(`body=${encodeURIComponent(body)}`);
+    const href = `mailto:${encodeURIComponent(to || DISPATCH_EMAIL)}${params.length ? '?' + params.join('&') : ''}`;
+    window.location.href = href;
+}
+
+function dataUrlToFile(dataUrl, filename) {
+    const parts = String(dataUrl || '').split(',');
+    const mime = (parts[0].match(/:(.*?);/) || [])[1] || 'image/jpeg';
+    const bin = atob(parts[1] || '');
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], filename, { type: mime });
+}
+
+async function shareOrDownloadRequestPhotos(photos, prefix = 'parts_photo') {
+    const list = (Array.isArray(photos) ? photos : [])
+        .map(p => (typeof p === 'string' ? p : p?.dataUrl))
+        .filter(Boolean);
+    if (list.length === 0) return showToast('No photos attached to this request.', 'warning');
+
+    const safePrefix = String(prefix || 'parts_photo').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40);
+    const files = list.map((url, idx) => dataUrlToFile(url, `${safePrefix}_${idx + 1}.jpg`));
+
+    if (navigator.share && navigator.canShare && navigator.canShare({ files })) {
+        try {
+            await navigator.share({
+                files,
+                title: `${prefix} Photos`,
+                text: 'Attached photos for Parts Request'
+            });
+            return;
+        } catch (err) {
+            if (err && err.name === 'AbortError') return;
+        }
+    }
+
+    // Fallback: 1-click download each photo cleanly
+    files.forEach((file, idx) => {
+        setTimeout(() => {
+            const url = URL.createObjectURL(file);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = file.name;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1500);
+        }, idx * 180);
+    });
+    showToast(`Downloading ${files.length} photo${files.length === 1 ? '' : 's'} — attach to your email.`, 'info', 4000);
+}
+
 function getCompanyLogoSvg(cls = 'h-10') {
     const heightOnly = String(cls || 'h-10').replace(/\bw-\S+/g, '').trim() || 'h-10';
     return `<img src="NE_Air_Logo_red_white-1 (1).svg" alt="${esc(COMPANY_INFO.name)} Logo" class="${heightOnly} w-auto max-w-full object-contain">`;
@@ -796,6 +956,191 @@ function subscribeSidebarBadges() {
     }
 }
 
+window._pendingUserPartsRequests = [];
+window._pendingUserWoRequests = [];
+
+function shouldShowPendingEmailBarOnCurrentPage() {
+    const p = (window.location.pathname || '').toLowerCase();
+    return (
+        p === '/' ||
+        p.endsWith('/home.html') || p === 'home.html' ||
+        p.endsWith('/index.html') || p === 'index.html' ||
+        p.endsWith('/workorder.html') || p === 'workorder.html' ||
+        p.endsWith('/inspect.html') || p === 'inspect.html'
+    );
+}
+
+function renderPendingEmailBar() {
+    const bar = document.getElementById('pending-email-bar');
+    if (!bar) return;
+    if (!shouldShowPendingEmailBarOnCurrentPage()) {
+        bar.classList.add('hidden');
+        bar.innerHTML = '';
+        return;
+    }
+
+    const pCount = (window._pendingUserPartsRequests || []).length;
+    const wCount = (window._pendingUserWoRequests || []).length;
+    if (pCount === 0 && wCount === 0) {
+        bar.classList.add('hidden');
+        bar.innerHTML = '';
+        return;
+    }
+
+    bar.classList.remove('hidden');
+    bar.innerHTML = `
+        <div class="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="flex items-center gap-2.5 text-amber-950 font-bold">
+                <i class="fa-solid fa-envelope-open-text text-amber-600 text-sm"></i>
+                <span>You have unsent dispatch email${(pCount + wCount) === 1 ? '' : 's'} ready to send:</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                ${pCount > 0 ? `
+                    <button type="button" onclick="openPendingEmailsModal('parts')" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold shadow-xs transition flex items-center gap-1.5">
+                        <i class="fa-solid fa-gears"></i>
+                        <span>Send Parts Request (${pCount})</span>
+                    </button>
+                ` : ''}
+                ${wCount > 0 ? `
+                    <button type="button" onclick="openPendingEmailsModal('wo')" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold shadow-xs transition flex items-center gap-1.5">
+                        <i class="fa-solid fa-file-circle-plus"></i>
+                        <span>Send WO Request (${wCount})</span>
+                    </button>
+                ` : ''}
+            </div>
+        </div>
+    `;
+}
+
+function subscribePendingUserEmails() {
+    if (!shouldShowPendingEmailBarOnCurrentPage()) return;
+    const myId = window.currentUserProfile?.id || '';
+    const myName = window.currentUserProfile?.name || '';
+    if (!myId && !myName) return;
+
+    const isMinePending = (docData) => {
+        if (!docData) return false;
+        if (String(docData.emailStatus || '').trim() !== 'Pending') return false;
+        if (myId && docData.techId) return docData.techId === myId;
+        if (myName && docData.techName) return String(docData.techName).trim().toLowerCase() === myName.trim().toLowerCase();
+        return false;
+    };
+
+    db.collection('partsRequests').onSnapshot((snap) => {
+        window._pendingUserPartsRequests = snap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .filter(isMinePending)
+            .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        renderPendingEmailBar();
+        if (document.getElementById('pending-emails-modal-root')) {
+            const kind = document.getElementById('pending-emails-modal-root').dataset.kind;
+            renderPendingEmailsModalBody(kind);
+        }
+    }, (err) => console.error(err));
+
+    db.collection('woRequests').onSnapshot((snap) => {
+        window._pendingUserWoRequests = snap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .filter(isMinePending)
+            .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        renderPendingEmailBar();
+        if (document.getElementById('pending-emails-modal-root')) {
+            const kind = document.getElementById('pending-emails-modal-root').dataset.kind;
+            renderPendingEmailsModalBody(kind);
+        }
+    }, (err) => console.error(err));
+}
+
+function openPendingEmailsModal(kind) {
+    const title = kind === 'parts' ? 'Send Pending Parts Request Email(s)' : 'Send Pending Work Order Request Email(s)';
+    const footer = `<button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>`;
+    openModal(title, `<div id="pending-emails-modal-root" data-kind="${esc(kind)}"></div>`, footer, 'max-w-2xl');
+    renderPendingEmailsModalBody(kind);
+}
+
+function renderPendingEmailsModalBody(kind) {
+    const root = document.getElementById('pending-emails-modal-root');
+    if (!root) return;
+    const list = kind === 'parts' ? (window._pendingUserPartsRequests || []) : (window._pendingUserWoRequests || []);
+
+    if (list.length === 0) {
+        root.innerHTML = `
+            <div class="p-8 text-center text-xs text-slate-500 space-y-2">
+                <i class="fa-solid fa-circle-check text-3xl text-emerald-500"></i>
+                <p class="font-extrabold text-slate-800 text-sm">All emails sent!</p>
+                <p>You have no pending ${kind === 'parts' ? 'Parts Request' : 'Work Order Request'} emails remaining.</p>
+            </div>
+        `;
+        return;
+    }
+
+    root.innerHTML = `
+        <div class="space-y-3 text-xs">
+            <p class="text-slate-600">
+                Click <strong>Email Dispatch</strong> to open your email app pre-filled to <strong class="font-mono">${esc(DISPATCH_EMAIL)}</strong>${window.currentUserProfile?.email ? ` (CC: <span class="font-mono">${esc(window.currentUserProfile.email)}</span>)` : ''}.
+            </p>
+            ${list.map(item => {
+                const photosCount = Array.isArray(item.photos) ? item.photos.length : 0;
+                return `
+                    <div class="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2.5">
+                        <div class="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                                <div class="font-extrabold text-slate-900 text-sm">${esc(item.siteName || item.siteKey)} — <span class="font-mono">${esc(item.equipmentTag)}</span></div>
+                                <div class="text-[11px] text-slate-500">WO #${esc(item.woNumber || '—')} • ${esc(formatDate(item.dateSubmitted || item.createdAt))}</div>
+                            </div>
+                            ${kind === 'parts' && photosCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-extrabold"><i class="fa-solid fa-camera mr-1"></i>${photosCount} Photo${photosCount === 1 ? '' : 's'}</span>` : ''}
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 pt-1">
+                            <button type="button" onclick="triggerPendingDispatchEmail('${esc(kind)}', '${esc(item.id)}')" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-xs">
+                                <i class="fa-solid fa-envelope mr-1.5"></i>Email Dispatch
+                            </button>
+                            ${kind === 'parts' && photosCount > 0 ? `
+                                <button type="button" onclick="downloadPendingPartsPhotos('${esc(item.id)}')" class="px-3.5 py-2 rounded-xl border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-bold">
+                                    <i class="fa-solid fa-share-from-square mr-1.5"></i>Download / Share Photos (${photosCount})
+                                </button>
+                            ` : ''}
+                        </div>
+                    </div>
+                `;
+            }).join('')}
+        </div>
+    `;
+}
+
+async function triggerPendingDispatchEmail(kind, docId) {
+    const col = kind === 'parts' ? 'partsRequests' : 'woRequests';
+    const list = kind === 'parts' ? (window._pendingUserPartsRequests || []) : (window._pendingUserWoRequests || []);
+    const item = list.find(x => x.id === docId);
+    if (!item) return;
+
+    const myEmail = window.currentUserProfile?.email || '';
+    const payload = kind === 'parts'
+        ? buildPartsRequestEmailPayload(item, myEmail)
+        : buildWoRequestEmailPayload(item, myEmail);
+
+    openDispatchEmail(payload);
+
+    try {
+        await db.collection(col).doc(docId).update({
+            emailStatus: 'Sent',
+            emailedTo: DISPATCH_EMAIL,
+            emailedCc: payload.cc || '',
+            emailedBy: window.currentUserProfile?.name || 'Technician',
+            emailedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+        });
+        showToast(`Opened email to ${DISPATCH_EMAIL}.`, 'success');
+    } catch (err) {
+        console.error(err);
+    }
+}
+
+function downloadPendingPartsPhotos(docId) {
+    const item = (window._pendingUserPartsRequests || []).find(x => x.id === docId);
+    if (!item) return;
+    shareOrDownloadRequestPhotos(item.photos, `${item.equipmentTag || 'parts'}_request`);
+}
+
 function toggleMobileSidebar(forceOpen = null) {
     const sidebar = document.getElementById('app-sidebar');
     const overlay = document.getElementById('mobile-sidebar-overlay');
@@ -1008,6 +1353,7 @@ function renderAppShell({ activePage, title, subtitle, adminOnly, onReady }) {
                     </div>
                 </header>
 
+                <div id="pending-email-bar" class="hidden px-4 sm:px-6 pt-4 max-w-7xl w-full mx-auto"></div>
                 <main id="main-content" class="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5"></main>
             </div>
         </div>
@@ -1032,6 +1378,7 @@ function renderAppShell({ activePage, title, subtitle, adminOnly, onReady }) {
     setupReturnToTopButton();
     setupGlobalSearchClearButtons();
     subscribeSidebarBadges();
+    subscribePendingUserEmails();
 
     if (adminOnly && !admin) {
         const main = document.getElementById('main-content');

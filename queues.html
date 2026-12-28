@@ -31,8 +31,6 @@
     let sites = [];
     let users = [];
 
-    const DISPATCH_EMAIL = 'NEAirDispatch@neair.com';
-
     // Parts Queue filters & sort
     let partsStatusFilter = 'Active';
     let partsTechFilter = 'All';
@@ -80,10 +78,14 @@
         ['Serial', 'Serial #'],
         ['Location', 'Equipment Location'],
         ['Area_Served', 'Area Served'],
-        ['Filter_Size', 'Filter Size'],
-        ['Filter_Qty', 'Filter Qty'],
-        ['Belt_Size', 'Belt Size'],
-        ['Belt_Qty', 'Belt Qty']
+        ['Filters', 'Filters'],
+        ['Belts', 'Belts'],
+        ['Filter_Belt_Notes', 'Filter / Belt Notes'],
+        ['Filter_Size', 'Filter Size (Primary)'],
+        ['Filter_Qty', 'Filter Qty (Primary)'],
+        ['Belt_Size', 'Belt Size (Primary)'],
+        ['Belt_Qty', 'Belt Qty (Primary)'],
+        ['Additional_Materials_Required', 'Additional Materials']
     ];
 
     const DEF_STATUS_OPTIONS = [
@@ -162,6 +164,21 @@
             hour: 'numeric',
             minute: '2-digit'
         });
+    }
+
+    function getTechCcEmail(record) {
+        if (!record) return '';
+        if (String(record.techEmail || '').trim()) return String(record.techEmail).trim();
+        if (record.techId) {
+            const byId = users.find(u => u.id === record.techId);
+            if (byId?.email) return String(byId.email).trim();
+        }
+        if (record.techName) {
+            const nameLow = String(record.techName).trim().toLowerCase();
+            const byName = users.find(u => String(u.name || '').trim().toLowerCase() === nameLow);
+            if (byName?.email) return String(byName.email).trim();
+        }
+        return '';
     }
 
     function updateSidebarHighlight() {
@@ -958,7 +975,12 @@
 
                         const oldV = c.oldValues || {};
                         const newV = c.newValues || {};
-                        const changedCount = CHANGE_FIELDS.filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim()).length;
+                        const visibleFields = CHANGE_FIELDS.filter(([k]) =>
+                            (oldV[k] !== undefined && String(oldV[k]).trim() !== '') ||
+                            (newV[k] !== undefined && String(newV[k]).trim() !== '') ||
+                            ['Manufacturer', 'Model', 'Serial', 'Location', 'Area_Served'].includes(k)
+                        );
+                        const changedCount = visibleFields.filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim()).length;
 
                         return `
                             <div class="bg-white rounded-2xl border ${st === 'Pending' ? 'border-blue-200' : 'border-slate-200'} shadow-sm overflow-hidden text-xs">
@@ -1006,13 +1028,13 @@
                                             <table class="w-full text-left">
                                                 <thead class="bg-slate-50 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500">
                                                     <tr>
-                                                        <th class="px-3.5 py-2.5 w-36">Field</th>
+                                                        <th class="px-3.5 py-2.5 w-44">Field</th>
                                                         <th class="px-3.5 py-2.5">Current (Old) Entry</th>
                                                         <th class="px-3.5 py-2.5">Proposed (New) Entry</th>
                                                     </tr>
                                                 </thead>
                                                 <tbody class="divide-y divide-slate-100">
-                                                    ${CHANGE_FIELDS.map(([key, label]) => {
+                                                    ${visibleFields.map(([key, label]) => {
                                                         const ov = String(oldV[key] || '').trim();
                                                         const nv = String(newV[key] || '').trim();
                                                         const isDiff = ov !== nv;
@@ -1222,6 +1244,26 @@
             Belt_Qty: newV.Belt_Qty || '',
             updatedAt: new Date().toISOString()
         };
+        if (newV.Filter_Belt_Notes !== undefined) {
+            updatePayload.Filter_Belt_Notes = newV.Filter_Belt_Notes || '';
+        }
+        if (newV.Additional_Materials_Required !== undefined) {
+            updatePayload.Additional_Materials_Required = newV.Additional_Materials_Required || '';
+        }
+        if (Array.isArray(c.newFilters)) {
+            updatePayload.filters = c.newFilters;
+            if (c.newFilters[1]) {
+                updatePayload.Filter_2_Size_Type = formatFilterLabel(c.newFilters[1]);
+                updatePayload.Filter_2_Qty = c.newFilters[1].qty || '';
+            }
+        }
+        if (Array.isArray(c.newBelts)) {
+            updatePayload.belts = c.newBelts;
+            if (c.newBelts[1]) {
+                updatePayload.Belt_2_Size = c.newBelts[1].size || '';
+                updatePayload.Belt_2_Qty = c.newBelts[1].qty || '';
+            }
+        }
         if (c.dataPlatePhoto) {
             updatePayload.dataPlatePhoto = c.dataPlatePhoto;
         }
@@ -1410,7 +1452,7 @@
     }
 
     /* =====================================================================
-       SHARED HELPERS: CLIPBOARD & MAILTO DISPATCH
+       SHARED HELPERS: CLIPBOARD
        ===================================================================== */
     function copyTextToClipboard(text, successMsg = 'Copied to clipboard.') {
         const str = String(text || '');
@@ -1439,11 +1481,6 @@
         document.body.removeChild(ta);
     }
 
-    function openDispatchMailto(subject, body) {
-        const href = `mailto:${encodeURIComponent(DISPATCH_EMAIL)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-        window.location.href = href;
-    }
-
     /* =====================================================================
        TAB 4: PARTS QUEUE (partsRequests)
        ===================================================================== */
@@ -1456,49 +1493,7 @@
     }
 
     function buildPartsEmailPayload(pr) {
-        const flags = [];
-        if (pr.redTagShutdownIssued) flags.push('RED TAG SHUTDOWN ISSUED');
-        if (pr.redTagWarningIssued) flags.push('RED TAG WARNING ISSUED');
-        if (pr.rushShippingApproved) flags.push('RUSH SHIPPING APPROVED');
-
-        const partsLines = (pr.parts || []).map((p, idx) =>
-            `${idx + 1}. ${p.description} | Qty: ${p.qty}${p.partNumber ? ` | Part #: ${p.partNumber}` : ''}`
-        ).join('\n') || 'None listed';
-
-        const failLines = (pr.failedTasks || []).map(f =>
-            `- ${f.taskDescription || 'Failed Task'}${f.notes ? ': ' + f.notes : ''}`
-        ).join('\n');
-
-        const urgentPrefix = flags.length ? `[${flags.join(' / ')}] ` : '';
-        const subject = `${urgentPrefix}Parts Request — ${pr.siteName || pr.siteKey} — ${pr.equipmentTag} (WO #${pr.woNumber || '—'})`;
-
-        const body = [
-            `PARTS REQUEST`,
-            flags.length ? `FLAGS: ${flags.join(' | ')}` : '',
-            `Status: ${pr.status || 'Pending'}`,
-            `Date Submitted: ${pr.dateSubmitted || formatDate(pr.createdAt)}`,
-            `Technician: ${pr.techName || 'Technician'}`,
-            `Original PM WO #: ${pr.woNumber || '—'}`,
-            ``,
-            `SITE & CONTACT`,
-            `Site: ${pr.siteName || pr.siteKey}`,
-            `Contact: ${pr.contactName || '—'} | ${pr.contactEmail || '—'} | ${pr.contactPhone || '—'}`,
-            ``,
-            `EQUIPMENT`,
-            `Tag: ${pr.equipmentTag || '—'} (${pr.equipmentType || '—'})`,
-            `Make / Model / Serial: ${pr.make || '—'} / ${pr.model || '—'} / ${pr.serial || '—'}`,
-            ``,
-            `APPROVAL`,
-            `Type: ${pr.approvalType || '—'}`,
-            pr.laborEstimate ? `Labor Estimate: ${pr.laborEstimate}` : '',
-            ``,
-            `PARTS NEEDED`,
-            partsLines,
-            pr.comments ? `\nADDITIONAL COMMENTS\n${pr.comments}` : '',
-            failLines ? `\nFAILED PM TASK(S)\n${failLines}` : ''
-        ].filter(Boolean).join('\n');
-
-        return { subject, body };
+        return buildPartsRequestEmailPayload(pr, getTechCcEmail(pr));
     }
 
     function renderPartsQueueTab() {
@@ -1571,6 +1566,7 @@
                             ? 'border-rose-400 ring-1 ring-rose-200'
                             : (hasRedTag || pr.rushShippingApproved ? 'border-amber-300' : 'border-slate-200');
                         const noteLog = Array.isArray(pr.officeNotes) ? pr.officeNotes : [];
+                        const photos = Array.isArray(pr.photos) ? pr.photos : [];
 
                         return `
                             <div class="bg-white rounded-2xl border ${cardBorder} shadow-sm overflow-hidden text-xs">
@@ -1582,6 +1578,7 @@
                                             ${pr.redTagShutdownIssued ? `<span class="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold"><i class="fa-solid fa-octagon-exclamation mr-1"></i>RED TAG SHUTDOWN</span>` : ''}
                                             ${pr.redTagWarningIssued ? `<span class="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-extrabold"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Red Tag Warning</span>` : ''}
                                             ${pr.rushShippingApproved ? `<span class="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-extrabold"><i class="fa-solid fa-bolt mr-1"></i>Rush Shipping</span>` : ''}
+                                            ${photos.length > 0 ? `<span class="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[10px] font-extrabold"><i class="fa-solid fa-camera mr-1"></i>${photos.length} Photo${photos.length === 1 ? '' : 's'}</span>` : ''}
                                             ${pr.emailStatus === 'Sent' ? `<span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold"><i class="fa-solid fa-envelope-circle-check mr-1"></i>Emailed Dispatch</span>` : ''}
                                         </div>
                                         <div class="flex flex-wrap items-center gap-2">
@@ -1650,6 +1647,29 @@
                                         </table>
                                     </div>
 
+                                    ${photos.length > 0 ? `
+                                        <div class="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-2.5">
+                                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                                <div class="text-[10px] font-extrabold uppercase tracking-wider text-indigo-900">
+                                                    <i class="fa-solid fa-camera mr-1"></i>Attached Photos (${photos.length})
+                                                </div>
+                                                <button type="button" onclick="downloadPartsQueuePhotos('${esc(pr.id)}')" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] shadow-xs">
+                                                    <i class="fa-solid fa-share-from-square mr-1.5"></i>Download / Share All Photos
+                                                </button>
+                                            </div>
+                                            <div class="flex flex-wrap gap-2">
+                                                ${photos.map((src, pIdx) => {
+                                                    const imgUrl = typeof src === 'string' ? src : src.dataUrl;
+                                                    return `
+                                                        <button type="button" onclick="openPartsPhoto('${esc(pr.id)}', ${pIdx})" class="w-20 h-20 rounded-xl overflow-hidden border border-indigo-200 bg-white hover:ring-2 hover:ring-indigo-500 transition">
+                                                            <img src="${imgUrl}" alt="Parts Request Photo" class="w-full h-full object-cover">
+                                                        </button>
+                                                    `;
+                                                }).join('')}
+                                            </div>
+                                        </div>
+                                    ` : ''}
+
                                     ${pr.comments ? `
                                         <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950">
                                             <strong class="text-[10px] uppercase tracking-wider text-amber-800 mr-1.5">Tech Comments:</strong>${esc(pr.comments)}
@@ -1693,15 +1713,29 @@
         `;
     }
 
+    function openPartsPhoto(prId, idx) {
+        const pr = partsRequests.find(x => x.id === prId);
+        const src = pr?.photos?.[idx];
+        if (!src) return;
+        viewFullPhoto(`${pr.equipmentTag} — Parts Request Photo`, typeof src === 'string' ? src : src.dataUrl);
+    }
+
+    function downloadPartsQueuePhotos(prId) {
+        const pr = partsRequests.find(x => x.id === prId);
+        if (!pr) return;
+        shareOrDownloadRequestPhotos(pr.photos, `${pr.equipmentTag || 'parts'}_request`);
+    }
+
     async function emailPartsRequest(prId) {
         const pr = partsRequests.find(x => x.id === prId);
         if (!pr) return;
-        const { subject, body } = buildPartsEmailPayload(pr);
-        openDispatchMailto(subject, body);
+        const payload = buildPartsEmailPayload(pr);
+        openDispatchEmail(payload);
         try {
             await db.collection('partsRequests').doc(prId).update({
                 emailStatus: 'Sent',
                 emailedTo: DISPATCH_EMAIL,
+                emailedCc: payload.cc || '',
                 emailedBy: window.currentUserProfile?.name || 'Office Admin',
                 emailedAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString()
@@ -1715,8 +1749,9 @@
     function copyPartsRequestSummary(prId) {
         const pr = partsRequests.find(x => x.id === prId);
         if (!pr) return;
-        const { subject, body } = buildPartsEmailPayload(pr);
-        copyTextToClipboard(`To: ${DISPATCH_EMAIL}\nSubject: ${subject}\n\n${body}`, 'Parts Request summary copied.');
+        const { to, cc, subject, body } = buildPartsEmailPayload(pr);
+        const headerLines = [`To: ${to}`, cc ? `CC: ${cc}` : null, `Subject: ${subject}`].filter(Boolean).join('\n');
+        copyTextToClipboard(`${headerLines}\n\n${body}`, 'Parts Request summary copied.');
     }
 
     function openPartsStatusModal(prId) {
@@ -1829,36 +1864,7 @@
     }
 
     function buildWoReqEmailPayload(r) {
-        const subject = r.emailSubject || `New Work Order Request (${r.requestType || 'Repair Approved'}) — ${r.siteName || r.siteKey} — ${r.equipmentTag}`;
-        if (r.emailBody) return { subject, body: r.emailBody };
-
-        const failLines = (r.failedTasks || []).map(f =>
-            `- ${f.taskDescription || 'Failed Task'}${f.notes ? ': ' + f.notes : ''}`
-        ).join('\n');
-
-        const body = [
-            `NEW WORK ORDER REQUEST — REPAIR APPROVED`,
-            `Request Type: ${r.requestType || '—'}`,
-            `Date: ${r.dateSubmitted || formatDate(r.createdAt)}`,
-            `Technician: ${r.techName || 'Technician'}`,
-            `Original PM WO #: ${r.woNumber || '—'}`,
-            ``,
-            `SITE & CONTACT`,
-            `Site: ${r.siteName || r.siteKey}`,
-            `Contact: ${r.contactName || '—'} | ${r.contactEmail || '—'} | ${r.contactPhone || '—'}`,
-            ``,
-            `EQUIPMENT`,
-            `Tag: ${r.equipmentTag || '—'} (${r.equipmentType || '—'})`,
-            `Make / Model / Serial: ${r.make || '—'} / ${r.model || '—'} / ${r.serial || '—'}`,
-            ``,
-            `APPROVAL & SCOPE`,
-            `Approved By: ${r.approvedBy || '—'}`,
-            `Customer PO #: ${r.customerPo || 'None provided'}`,
-            `Scope / Repair Notes: ${r.scopeNotes || '—'}`,
-            failLines ? `\nFAILED PM TASK(S)\n${failLines}` : ''
-        ].filter(Boolean).join('\n');
-
-        return { subject, body };
+        return buildWoRequestEmailPayload(r, getTechCcEmail(r));
     }
 
     function renderWoRequestsTab() {
@@ -2029,12 +2035,13 @@
     async function emailWoRequest(reqId) {
         const r = woRequests.find(x => x.id === reqId);
         if (!r) return;
-        const { subject, body } = buildWoReqEmailPayload(r);
-        openDispatchMailto(subject, body);
+        const payload = buildWoReqEmailPayload(r);
+        openDispatchEmail(payload);
         try {
             await db.collection('woRequests').doc(reqId).update({
                 emailStatus: 'Sent',
                 emailedTo: DISPATCH_EMAIL,
+                emailedCc: payload.cc || '',
                 emailedBy: window.currentUserProfile?.name || 'Office Admin',
                 emailedAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString()
@@ -2048,8 +2055,9 @@
     function copyWoRequestEmail(reqId) {
         const r = woRequests.find(x => x.id === reqId);
         if (!r) return;
-        const { subject, body } = buildWoReqEmailPayload(r);
-        copyTextToClipboard(`To: ${DISPATCH_EMAIL}\nSubject: ${subject}\n\n${body}`, 'Work Order Request email copied.');
+        const { to, cc, subject, body } = buildWoReqEmailPayload(r);
+        const headerLines = [`To: ${to}`, cc ? `CC: ${cc}` : null, `Subject: ${subject}`].filter(Boolean).join('\n');
+        copyTextToClipboard(`${headerLines}\n\n${body}`, 'Work Order Request email copied.');
     }
 
     function openWoReqStatusModal(reqId) {

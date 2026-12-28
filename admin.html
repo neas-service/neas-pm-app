@@ -1756,7 +1756,7 @@
        ===================================================================== */
     function renderUsersTab() {
         const filtered = users
-            .filter(u => matchesSearchQuery([u.name, u.role, u.techNumber, u.phone, u.status], userSearch))
+            .filter(u => matchesSearchQuery([u.name, u.role, u.techNumber, u.phone, u.email, u.status], userSearch))
             .sort((a, b) => {
                 if (userSortBy === 'role') {
                     return String(a.role || '').localeCompare(String(b.role || '')) || String(a.name || '').localeCompare(String(b.name || ''));
@@ -1770,7 +1770,7 @@
         return `
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div class="flex flex-wrap items-center gap-2">
-                    <input id="user-search-input" type="text" value="${esc(userSearch)}" oninput="userSearch=this.value; renderAdminPage(); refocusInput('user-search-input');" placeholder="Search name, role, or tech #..." class="rounded-xl border border-slate-300 px-3 py-2 w-56">
+                    <input id="user-search-input" type="text" value="${esc(userSearch)}" oninput="userSearch=this.value; renderAdminPage(); refocusInput('user-search-input');" placeholder="Search name, role, email, or tech #..." class="rounded-xl border border-slate-300 px-3 py-2 w-60">
                     <select onchange="userSortBy=this.value; renderAdminPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-semibold">
                         <option value="name" ${userSortBy === 'name' ? 'selected' : ''}>Sort by Name</option>
                         <option value="role" ${userSortBy === 'role' ? 'selected' : ''}>Sort by Role</option>
@@ -1789,6 +1789,7 @@
                             <th class="px-4 py-3">Name</th>
                             <th class="px-4 py-3">Role</th>
                             <th class="px-4 py-3">Sign-In PIN</th>
+                            <th class="px-4 py-3">Email (Auto-CC)</th>
                             <th class="px-4 py-3">Tech #</th>
                             <th class="px-4 py-3">Phone</th>
                             <th class="px-4 py-3">Status</th>
@@ -1812,6 +1813,7 @@
                                             <i class="fa-solid ${showPin ? 'fa-eye-slash' : 'fa-eye'}"></i>
                                         </button>
                                     </td>
+                                    <td class="px-4 py-3 text-slate-600">${esc(u.email || '—')}</td>
                                     <td class="px-4 py-3 font-mono text-slate-600">${esc(u.techNumber || '—')}</td>
                                     <td class="px-4 py-3 text-slate-600">${esc(u.phone || '—')}</td>
                                     <td class="px-4 py-3">
@@ -1855,6 +1857,10 @@
                     <label class="block font-bold text-slate-700 mb-1">Unique PIN (4–6 digits) *</label>
                     <input id="usr-pin" type="text" inputmode="numeric" maxlength="6" value="${esc(u?.pin || '')}" placeholder="e.g., 4821" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold">
                 </div>
+                <div class="sm:col-span-2">
+                    <label class="block font-bold text-slate-700 mb-1">Email Address <span class="font-normal text-slate-400">(Used to auto-CC dispatch emails)</span></label>
+                    <input id="usr-email" type="email" value="${esc(u?.email || '')}" placeholder="e.g., mreynolds@neair.com" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Tech # (Optional)</label>
                     <input id="usr-tech-num" type="text" value="${esc(u?.techNumber || '')}" oninput="this.value=this.value.toUpperCase()" placeholder="e.g., T-104" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
@@ -1876,6 +1882,7 @@
         const name = formatTitleCase(document.getElementById('usr-name').value);
         const role = document.getElementById('usr-role').value;
         const pin = document.getElementById('usr-pin').value.trim();
+        const email = document.getElementById('usr-email').value.trim();
         const techNumber = formatUpperCode(document.getElementById('usr-tech-num').value);
         const phone = formatPhone(document.getElementById('usr-phone').value);
 
@@ -1893,11 +1900,16 @@
                 name,
                 role,
                 pin,
+                email,
                 techNumber,
                 phone,
                 status: existing?.status || 'Active',
                 createdAt: existing?.createdAt || new Date().toISOString()
             }, { merge: true });
+            if (window.currentUserProfile && window.currentUserProfile.id === id) {
+                window.currentUserProfile.email = email;
+                window.currentUserProfile.name = name;
+            }
             closeModal();
             showToast(`${name} saved.`, 'success');
         } catch (err) {

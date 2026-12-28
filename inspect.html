@@ -1735,7 +1735,9 @@
        ===================================================================== */
     let _postInspectionFails = [];
     let _partsFormRows = [];
+    let _partsFormPhotos = [];
     let _selectedWoRequestType = '';
+    let _lastSubmittedRequest = null;
 
     function getVisibleFailedTasks() {
         const oilSelected = typeof isOilFuelSelected === 'function' ? isOilFuelSelected() : true;
@@ -1904,6 +1906,7 @@
     function openPartsRequestModal() {
         const ctx = getPostInspectionContext();
         _partsFormRows = [{ description: '', qty: '1', partNumber: '' }];
+        _partsFormPhotos = [];
 
         const body = `
             <div class="space-y-4 text-xs">
@@ -2000,6 +2003,20 @@
                     </div>
                 </div>
 
+                <div class="space-y-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 block">Attach Photos (Optional)</span>
+                            <span class="text-[10px] text-slate-500">Saved to the Parts Queue with 1-click download/share for email.</span>
+                        </div>
+                        <label class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer">
+                            <i class="fa-solid fa-camera mr-1"></i>Add Photo(s)
+                            <input type="file" accept="image/*" multiple capture="environment" class="hidden" onchange="handlePartsPhotoUpload(event)">
+                        </label>
+                    </div>
+                    <div id="pr-photos-wrap" class="flex flex-wrap gap-2"></div>
+                </div>
+
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Additional Comments (Optional)</label>
                     <textarea id="pr-comments" rows="3" placeholder="Any extra details, vendor info, or site notes..." class="w-full rounded-xl border border-slate-300 p-2.5"></textarea>
@@ -2018,6 +2035,7 @@
 
         openModal(`Parts Request — ${ctx.equipmentTag}`, body, footer, 'max-w-2xl');
         renderPartsRequestRows();
+        renderPartsPhotos();
     }
 
     function onSelectPartsBilling(choice) {
@@ -2073,6 +2091,45 @@
         renderPartsRequestRows();
     }
 
+    function renderPartsPhotos() {
+        const wrap = document.getElementById('pr-photos-wrap');
+        if (!wrap) return;
+        if (_partsFormPhotos.length === 0) {
+            wrap.innerHTML = `<span class="text-[11px] text-slate-400">No photos attached.</span>`;
+            return;
+        }
+        wrap.innerHTML = _partsFormPhotos.map((src, idx) => `
+            <div class="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 bg-white">
+                <button type="button" onclick="viewUnitPhoto('Parts Request Photo', _partsFormPhotos[${idx}])" class="w-full h-full">
+                    <img src="${src}" alt="Parts Photo" class="w-full h-full object-cover">
+                </button>
+                <button type="button" onclick="removePartsPhoto(${idx})" class="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] flex items-center justify-center shadow">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+        `).join('');
+    }
+
+    async function handlePartsPhotoUpload(event) {
+        const files = Array.from(event.target.files || []);
+        event.target.value = '';
+        if (!files.length) return;
+        for (const file of files) {
+            try {
+                const dataUrl = await compressImageToDataUrl(file, 900, 0.72);
+                _partsFormPhotos.push(dataUrl);
+            } catch {
+                showToast(`Could not process ${file.name}.`, 'error');
+            }
+        }
+        renderPartsPhotos();
+    }
+
+    function removePartsPhoto(idx) {
+        _partsFormPhotos.splice(idx, 1);
+        renderPartsPhotos();
+    }
+
     async function submitPartsRequestForm() {
         const errEl = document.getElementById('pr-form-err');
         const showErr = (msg) => {
@@ -2125,13 +2182,16 @@
             const nameplateChanged = await syncNameplateChangesToQueue(ctx, make, model, serial, 'Parts Request');
             const now = new Date().toISOString();
 
-            await db.collection('partsRequests').add({
+            const techEmail = String(window.currentUserProfile?.email || '').trim();
+            const recordData = {
                 status: 'Pending',
+                emailStatus: 'Pending',
                 dateSubmitted: ctx.date,
                 createdAt: now,
                 updatedAt: now,
                 techName: ctx.techName,
                 techId: ctx.techId,
+                techEmail,
                 woId: ctx.woId,
                 woNumber: ctx.woNumber,
                 siteKey: ctx.siteKey,
@@ -2148,6 +2208,7 @@
                 approvalType: tmChecked ? 'T&M Approved' : 'Quote Required',
                 laborEstimate: quoteChecked ? laborEstimate : '',
                 parts: cleanedParts,
+                photos: [..._partsFormPhotos],
                 rushShippingApproved: Boolean(document.getElementById('pr-rush')?.checked),
                 redTagWarningIssued: Boolean(document.getElementById('pr-red-warn')?.checked),
                 redTagShutdownIssued: Boolean(document.getElementById('pr-red-shut')?.checked),
@@ -2158,16 +2219,21 @@
                 })),
                 nameplateChangeSubmitted: nameplateChanged,
                 officeNotes: []
-            });
+            };
+            const emailPayload = buildPartsRequestEmailPayload(recordData, techEmail);
+            recordData.emailSubject = emailPayload.subject;
+            recordData.emailBody = emailPayload.body;
+
+            const docRef = await db.collection('partsRequests').add(recordData);
 
             showToast(
                 nameplateChanged
-                    ? 'Parts Request submitted to Office & nameplate update sent to Change Queue.'
-                    : 'Parts Request submitted to Office.',
+                    ? 'Parts Request submitted & nameplate update sent to Change Queue.'
+                    : 'Parts Request submitted.',
                 'success',
                 4000
             );
-            openPostInspectionNextStepsModal();
+            openRequestConfirmationModal('parts', docRef.id, recordData);
         } catch (err) {
             showErr(err.message || 'Failed to submit Parts Request.');
             if (btn) btn.disabled = false;
@@ -2372,7 +2438,8 @@
                 failLines
             ].join('\n');
 
-            await db.collection('woRequests').add({
+            const techEmail = String(window.currentUserProfile?.email || '').trim();
+            const woReqData = {
                 status: 'Pending',
                 emailStatus: 'Pending',
                 requestType: _selectedWoRequestType,
@@ -2381,6 +2448,7 @@
                 updatedAt: now,
                 techName: ctx.techName,
                 techId: ctx.techId,
+                techEmail,
                 woId: ctx.woId,
                 woNumber: ctx.woNumber,
                 siteKey: ctx.siteKey,
@@ -2405,7 +2473,8 @@
                 emailSubject,
                 emailBody,
                 officeNotes: []
-            });
+            };
+            const docRef = await db.collection('woRequests').add(woReqData);
 
             showToast(
                 nameplateChanged
@@ -2414,11 +2483,88 @@
                 'success',
                 4000
             );
-            openPostInspectionNextStepsModal();
+            openRequestConfirmationModal('wo', docRef.id, woReqData);
         } catch (err) {
             showErr(err.message || 'Failed to submit Work Order request.');
             if (btn) btn.disabled = false;
         }
+    }
+
+    /* ---------------------- REQUEST CONFIRMATION MODAL ---------------------- */
+    function openRequestConfirmationModal(kind, docId, recordData) {
+        _lastSubmittedRequest = { kind, docId, recordData };
+        const isParts = kind === 'parts';
+        const photosCount = isParts && Array.isArray(recordData.photos) ? recordData.photos.length : 0;
+        const ccEmail = recordData.techEmail || window.currentUserProfile?.email || '';
+
+        const body = `
+            <div class="space-y-4 text-xs">
+                <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 flex items-start gap-3">
+                    <i class="fa-solid fa-circle-check text-emerald-600 text-lg mt-0.5 shrink-0"></i>
+                    <div class="space-y-1">
+                        <div class="font-extrabold text-sm">${isParts ? 'Parts Request Saved!' : 'Work Order Request Saved!'}</div>
+                        <p class="text-emerald-900">
+                            Saved for <strong>${esc(recordData.siteName || recordData.siteKey)}</strong> (<span class="font-mono font-bold">${esc(recordData.equipmentTag)}</span>).
+                            Click below to send the dispatch email to <strong class="font-mono">${esc(DISPATCH_EMAIL)}</strong>${ccEmail ? ` (CC: <span class="font-mono">${esc(ccEmail)}</span>)` : ''}.
+                        </p>
+                    </div>
+                </div>
+
+                ${photosCount > 0 ? `
+                    <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+                        <span><i class="fa-solid fa-camera text-indigo-600 mr-1.5"></i><strong>${photosCount} photo${photosCount === 1 ? '' : 's'}</strong> saved to the Parts Queue.</span>
+                        <button type="button" onclick="downloadLastSubmittedPhotos()" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold">
+                            <i class="fa-solid fa-share-from-square mr-1.5"></i>Download / Share Photos
+                        </button>
+                    </div>
+                ` : ''}
+
+                <div class="space-y-2.5 pt-1">
+                    <button type="button" onclick="emailLastSubmittedRequest()" class="w-full flex items-center justify-center gap-2 px-4 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-sm transition">
+                        <i class="fa-solid fa-envelope"></i>
+                        <span>Email Dispatch (${esc(DISPATCH_EMAIL)})</span>
+                    </button>
+
+                    <button type="button" onclick="openPostInspectionNextStepsModal()" class="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold transition">
+                        <span>Back to Next Steps</span>
+                    </button>
+                </div>
+            </div>
+        `;
+
+        openModal(isParts ? 'Send Parts Request Email' : 'Send Work Order Request Email', body, '', 'max-w-lg');
+    }
+
+    async function emailLastSubmittedRequest() {
+        if (!_lastSubmittedRequest) return;
+        const { kind, docId, recordData } = _lastSubmittedRequest;
+        const col = kind === 'parts' ? 'partsRequests' : 'woRequests';
+        const myEmail = window.currentUserProfile?.email || '';
+        const payload = kind === 'parts'
+            ? buildPartsRequestEmailPayload(recordData, myEmail)
+            : buildWoRequestEmailPayload(recordData, myEmail);
+
+        openDispatchEmail(payload);
+
+        try {
+            await db.collection(col).doc(docId).update({
+                emailStatus: 'Sent',
+                emailedTo: DISPATCH_EMAIL,
+                emailedCc: payload.cc || '',
+                emailedBy: window.currentUserProfile?.name || 'Technician',
+                emailedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            });
+            showToast(`Opened email to ${DISPATCH_EMAIL}.`, 'success');
+        } catch (err) {
+            console.error(err);
+        }
+    }
+
+    function downloadLastSubmittedPhotos() {
+        if (!_lastSubmittedRequest?.recordData?.photos) return;
+        const r = _lastSubmittedRequest.recordData;
+        shareOrDownloadRequestPhotos(r.photos, `${r.equipmentTag || 'parts'}_request`);
     }
 
     /* =====================================================================

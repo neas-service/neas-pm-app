@@ -1337,6 +1337,9 @@
     /* =====================================================================
        REPORT EQUIPMENT CHANGE MODAL (SUBMITS TO CHANGE QUEUE)
        ===================================================================== */
+    let rcModalFilters = [];
+    let rcModalBelts = [];
+
     function getEqAdditionalMaterialsText(eq) {
         if (!eq) return '';
         if (String(eq.Additional_Materials_Required || '').trim()) {
@@ -1356,54 +1359,139 @@
         return '';
     }
 
+    function getRcUnitFiltersList(eq) {
+        if (Array.isArray(eq?.filters) && eq.filters.length > 0) {
+            return eq.filters
+                .filter(f => f && (f.size || f.qty || f.washable || f.specialType))
+                .map(f => ({
+                    size: f.size || '',
+                    type: f.type || 'MERV 8',
+                    specialType: f.specialType || '',
+                    washable: Boolean(f.washable),
+                    qty: String(f.qty || '').trim()
+                }));
+        }
+        const list = [];
+        const raw1 = eq?.Filter_1_Size_Type || eq?.Filter_Size || '';
+        const qty1 = eq?.Filter_1_Qty || eq?.Filter_Qty || '';
+        if (raw1 || qty1) {
+            const p = parseFilterSizeAndType(raw1);
+            list.push({ size: p.size || '', type: p.type, specialType: p.specialType || '', washable: Boolean(p.washable), qty: String(qty1 || '').trim() });
+        }
+        const raw2 = eq?.Filter_2_Size_Type || '';
+        const qty2 = eq?.Filter_2_Qty || '';
+        if (raw2 || qty2) {
+            const p = parseFilterSizeAndType(raw2);
+            list.push({ size: p.size || '', type: p.type, specialType: p.specialType || '', washable: Boolean(p.washable), qty: String(qty2 || '').trim() });
+        }
+        return list;
+    }
+
+    function getRcUnitBeltsList(eq) {
+        if (Array.isArray(eq?.belts) && eq.belts.length > 0) {
+            return eq.belts
+                .filter(b => b && (b.size || b.qty))
+                .map(b => ({ size: formatBeltSize(b.size || ''), qty: String(b.qty || '').trim() }));
+        }
+        const list = [];
+        const s1 = eq?.Belt_1_Size || eq?.Belt_Size || '';
+        const q1 = eq?.Belt_1_Qty || eq?.Belt_Qty || '';
+        if (s1 || q1) list.push({ size: formatBeltSize(s1), qty: String(q1 || '').trim() });
+        const s2 = eq?.Belt_2_Size || '';
+        const q2 = eq?.Belt_2_Qty || '';
+        if (s2 || q2) list.push({ size: formatBeltSize(s2), qty: String(q2 || '').trim() });
+        return list;
+    }
+
+    function formatRcFiltersSummary(list) {
+        return (list || []).map(f => {
+            const lbl = formatFilterLabel(f);
+            return f.qty ? `${lbl} (x${f.qty})` : lbl;
+        }).filter(Boolean).join(', ');
+    }
+
+    function formatRcBeltsSummary(list) {
+        return (list || []).map(b => {
+            const s = formatBeltSize(b.size || '');
+            if (!s && !b.qty) return '';
+            return b.qty ? `${s} (x${b.qty})` : s;
+        }).filter(Boolean).join(', ');
+    }
+
     function openReportChangeModal() {
         const eq = currentEquipment || {};
         pendingChangePlatePhoto = '';
         const addlMaterialsVal = getEqAdditionalMaterialsText(eq);
 
+        const existingFilters = getRcUnitFiltersList(eq);
+        rcModalFilters = existingFilters.length > 0
+            ? existingFilters.slice(0, 4)
+            : [{ size: '', type: 'MERV 8', specialType: '', washable: false, qty: '' }];
+
+        const existingBelts = getRcUnitBeltsList(eq);
+        rcModalBelts = existingBelts.length > 0
+            ? existingBelts.slice(0, 4)
+            : [{ size: '', qty: '' }];
+
         const body = `
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div class="space-y-4 text-xs">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Manufacturer (ALL CAPS)</label>
+                        <input id="rc-make" type="text" value="${esc(formatUpperCode(eq.Manufacturer || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Model # (ALL CAPS)</label>
+                        <input id="rc-model" type="text" value="${esc(formatUpperCode(eq.Model || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Serial # (ALL CAPS)</label>
+                        <input id="rc-serial" type="text" value="${esc(formatUpperCode(eq.Serial || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Equipment Location (Title Case / ALL CAPS)</label>
+                        <input id="rc-location" type="text" value="${esc(eq.Equipment_Location || eq.Location || '')}" onblur="this.value=formatLocationCase(this.value);" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div class="sm:col-span-2">
+                        <label class="block font-bold text-slate-700 mb-1">Area Served (Title Case / ALL CAPS)</label>
+                        <input id="rc-area-served" type="text" value="${esc(eq.Area_Served || '')}" onblur="this.value=formatLocationCase(this.value);" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                </div>
+
+                <!-- Dynamic Filters & Belts (up to 4 lines each) -->
+                <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div class="space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Filters (##x##x#, up to 3 decimals)</span>
+                            <button type="button" id="rc-add-filter-btn" onclick="addRcFilterRow()" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">
+                                <i class="fa-solid fa-plus mr-1"></i>Add Filter
+                            </button>
+                        </div>
+                        <div id="rc-filters-wrap" class="space-y-2"></div>
+                    </div>
+
+                    <div class="pt-2 border-t border-slate-200 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Belts (ALL CAPS, no "-")</span>
+                            <button type="button" id="rc-add-belt-btn" onclick="addRcBeltRow()" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">
+                                <i class="fa-solid fa-plus mr-1"></i>Add Belt
+                            </button>
+                        </div>
+                        <div id="rc-belts-wrap" class="space-y-2"></div>
+                    </div>
+
+                    <div class="pt-2 border-t border-slate-200">
+                        <label class="block font-bold text-slate-700 mb-1">Filter / Belt Notes</label>
+                        <input id="rc-fb-notes" type="text" value="${esc(eq.Filter_Belt_Notes || '')}" placeholder="Special media notes, washables, belt notes..." class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                    </div>
+                </div>
+
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Manufacturer (ALL CAPS)</label>
-                    <input id="rc-make" type="text" value="${esc(formatUpperCode(eq.Manufacturer || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Model # (ALL CAPS)</label>
-                    <input id="rc-model" type="text" value="${esc(formatUpperCode(eq.Model || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Serial # (ALL CAPS)</label>
-                    <input id="rc-serial" type="text" value="${esc(formatUpperCode(eq.Serial || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Equipment Location (Title Case / ALL CAPS)</label>
-                    <input id="rc-location" type="text" value="${esc(eq.Equipment_Location || eq.Location || '')}" onblur="this.value=formatLocationCase(this.value);" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div class="sm:col-span-2">
-                    <label class="block font-bold text-slate-700 mb-1">Area Served (Title Case / ALL CAPS)</label>
-                    <input id="rc-area-served" type="text" value="${esc(eq.Area_Served || '')}" onblur="this.value=formatLocationCase(this.value);" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Filter Size</label>
-                    <input id="rc-fsize" type="text" value="${esc(eq.Filter_1_Size_Type || eq.Filter_Size || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Filter Qty</label>
-                    <input id="rc-fqty" type="text" value="${esc(eq.Filter_1_Qty || eq.Filter_Qty || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Belt Size</label>
-                    <input id="rc-bsize" type="text" value="${esc(eq.Belt_1_Size || eq.Belt_Size || '')}" oninput="this.value=this.value.toUpperCase().replace(/-/g,'');" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Belt Qty</label>
-                    <input id="rc-bqty" type="text" value="${esc(eq.Belt_1_Qty || eq.Belt_Qty || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div class="sm:col-span-2">
                     <label class="block font-bold text-slate-700 mb-1">Additional Materials Required</label>
                     <input id="rc-addl-materials" type="text" value="${esc(addlMaterialsVal)}" placeholder="e.g., Condensate pan tablets, coil cleaner, oil nozzle..." class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
-                <div class="sm:col-span-2">
+
+                <div>
                     <label class="block font-bold text-slate-700 mb-1">Unit Data Plate Photo (Optional)</label>
                     <input type="file" accept="image/*" capture="environment" onchange="handleChangePlateUpload(event)" class="w-full text-[11px] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-900 file:text-white file:font-bold">
                     <div id="rc-photo-wrap" class="hidden mt-2 flex items-center gap-3 p-2 rounded-xl bg-slate-50 border border-slate-200">
@@ -1412,7 +1500,8 @@
                         <button type="button" onclick="pendingChangePlatePhoto=''; document.getElementById('rc-photo-wrap').classList.add('hidden');" class="px-2 py-1 rounded bg-rose-100 text-rose-700 font-bold">Remove</button>
                     </div>
                 </div>
-                <div class="sm:col-span-2">
+
+                <div>
                     <label class="block font-bold text-slate-700 mb-1">Technician Note</label>
                     <textarea id="rc-note" rows="2" placeholder="Explain what changed on this unit..." class="w-full rounded-xl border border-slate-300 p-2.5"></textarea>
                 </div>
@@ -1422,7 +1511,110 @@
             <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
             <button onclick="submitEquipmentChange()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold">Submit to Change Queue</button>
         `;
-        openModal(`Report Equipment Change — ${localUnit.equipmentTag}`, body, footer, 'max-w-2xl');
+        openModal(`Report Equipment Change — ${localUnit.equipmentTag}`, body, footer, 'max-w-3xl');
+        renderRcFilters();
+        renderRcBelts();
+    }
+
+    function renderRcFilters() {
+        const wrap = document.getElementById('rc-filters-wrap');
+        const addBtn = document.getElementById('rc-add-filter-btn');
+        if (addBtn) addBtn.classList.toggle('hidden', rcModalFilters.length >= 4);
+        if (!wrap) return;
+
+        wrap.innerHTML = rcModalFilters.map((f, idx) => `
+            <div class="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
+                <div class="grid grid-cols-12 gap-2 items-center">
+                    <div class="col-span-12 sm:col-span-4">
+                        <input type="text" value="${esc(f.size)}" placeholder="${f.washable ? 'Size (optional if washable)' : 'e.g., 20x25x2'}"
+                            oninput="rcModalFilters[${idx}].size=this.value"
+                            onblur="this.value=formatFilterSize(this.value); rcModalFilters[${idx}].size=this.value;"
+                            class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                    </div>
+                    <div class="col-span-6 sm:col-span-3">
+                        <select onchange="rcModalFilters[${idx}].type=this.value; renderRcFilters();" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-semibold">
+                            ${MASTER_FILTER_TYPES.map(opt => `<option value="${opt}" ${(f.type || 'MERV 8') === opt ? 'selected' : ''}>${opt}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="col-span-3 sm:col-span-2">
+                        <input type="number" min="0" value="${esc(f.qty)}" placeholder="Qty"
+                            oninput="rcModalFilters[${idx}].qty=this.value"
+                            class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-mono">
+                    </div>
+                    <div class="${rcModalFilters.length > 1 ? 'col-span-2 sm:col-span-2' : 'col-span-3 sm:col-span-3'} flex items-center">
+                        <label class="inline-flex items-center gap-1.5 cursor-pointer font-bold text-slate-700 text-[11px]">
+                            <input type="checkbox" ${f.washable ? 'checked' : ''} onchange="rcModalFilters[${idx}].washable=this.checked; renderRcFilters();" class="rounded text-blue-600">
+                            <span>Washable</span>
+                        </label>
+                    </div>
+                    ${rcModalFilters.length > 1 ? `
+                        <button type="button" onclick="removeRcFilterRow(${idx})" class="col-span-1 p-2 rounded-lg text-rose-600 hover:bg-rose-100 flex justify-center">
+                            <i class="fa-solid fa-trash-can"></i>
+                        </button>
+                    ` : ''}
+                </div>
+                ${(f.type || '') === 'Special' ? `
+                    <div>
+                        <input type="text" value="${esc(f.specialType || '')}" placeholder="Specify special filter type (e.g., Carbon, Bag, Custom Frame)..."
+                            oninput="rcModalFilters[${idx}].specialType=this.value"
+                            class="w-full rounded-xl border border-blue-300 bg-blue-50/40 px-3 py-2">
+                    </div>
+                ` : ''}
+            </div>
+        `).join('');
+    }
+
+    function addRcFilterRow() {
+        if (rcModalFilters.length >= 4) return;
+        rcModalFilters.push({ size: '', type: 'MERV 8', specialType: '', washable: false, qty: '' });
+        renderRcFilters();
+    }
+
+    function removeRcFilterRow(idx) {
+        if (rcModalFilters.length > 1) {
+            rcModalFilters.splice(idx, 1);
+            renderRcFilters();
+        }
+    }
+
+    function renderRcBelts() {
+        const wrap = document.getElementById('rc-belts-wrap');
+        const addBtn = document.getElementById('rc-add-belt-btn');
+        if (addBtn) addBtn.classList.toggle('hidden', rcModalBelts.length >= 4);
+        if (!wrap) return;
+
+        wrap.innerHTML = rcModalBelts.map((b, idx) => `
+            <div class="grid grid-cols-12 gap-2 items-center">
+                <div class="col-span-8">
+                    <input type="text" value="${esc(b.size)}" placeholder="e.g., A48, BX52"
+                        oninput="this.value=this.value.toUpperCase().replace(/-/g,''); rcModalBelts[${idx}].size=this.value;"
+                        class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono uppercase">
+                </div>
+                <div class="${rcModalBelts.length > 1 ? 'col-span-3' : 'col-span-4'}">
+                    <input type="number" min="0" value="${esc(b.qty)}" placeholder="Qty"
+                        oninput="rcModalBelts[${idx}].qty=this.value"
+                        class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-mono">
+                </div>
+                ${rcModalBelts.length > 1 ? `
+                    <button type="button" onclick="removeRcBeltRow(${idx})" class="col-span-1 p-2 rounded-lg text-rose-600 hover:bg-rose-100 flex justify-center">
+                        <i class="fa-solid fa-trash-can"></i>
+                    </button>
+                ` : ''}
+            </div>
+        `).join('');
+    }
+
+    function addRcBeltRow() {
+        if (rcModalBelts.length >= 4) return;
+        rcModalBelts.push({ size: '', qty: '' });
+        renderRcBelts();
+    }
+
+    function removeRcBeltRow(idx) {
+        if (rcModalBelts.length > 1) {
+            rcModalBelts.splice(idx, 1);
+            renderRcBelts();
+        }
     }
 
     async function handleChangePlateUpload(event) {
@@ -1439,16 +1631,49 @@
 
     async function submitEquipmentChange() {
         const eq = currentEquipment || {};
+
+        // Validate & clean filters
+        const cleanedFilters = [];
+        for (const f of rcModalFilters) {
+            const size = formatFilterSize(f.size);
+            const qty = String(f.qty || '').trim();
+            const type = f.type || 'MERV 8';
+            const specialType = type === 'Special' ? String(f.specialType || '').trim() : '';
+            const washable = Boolean(f.washable);
+            if (!size && !qty && !washable && !specialType) continue;
+            if (size && !isValidFilterSize(size)) {
+                return showToast(`Invalid filter size "${size}". Use format ##x##x# (up to 3 decimals per dimension).`, 'error');
+            }
+            if (type === 'Special' && !specialType && (size || qty || washable)) {
+                return showToast('Please specify the special filter type in the free-text box.', 'error');
+            }
+            cleanedFilters.push({ size, type, specialType, washable, qty });
+        }
+
+        // Clean belts
+        const cleanedBelts = rcModalBelts
+            .map(b => ({ size: formatBeltSize(b.size), qty: String(b.qty || '').trim() }))
+            .filter(b => b.size || b.qty);
+
+        const oldFiltersList = getRcUnitFiltersList(eq);
+        const oldBeltsList = getRcUnitBeltsList(eq);
+
+        const f1 = cleanedFilters[0] || null;
+        const b1 = cleanedBelts[0] || null;
+
         const oldValues = {
             Manufacturer: eq.Manufacturer || '',
             Model: eq.Model || '',
             Serial: eq.Serial || '',
             Location: eq.Equipment_Location || eq.Location || '',
             Area_Served: eq.Area_Served || '',
-            Filter_Size: eq.Filter_1_Size_Type || eq.Filter_Size || '',
-            Filter_Qty: eq.Filter_1_Qty || eq.Filter_Qty || '',
-            Belt_Size: eq.Belt_1_Size || eq.Belt_Size || '',
-            Belt_Qty: eq.Belt_1_Qty || eq.Belt_Qty || '',
+            Filters: formatRcFiltersSummary(oldFiltersList),
+            Belts: formatRcBeltsSummary(oldBeltsList),
+            Filter_Belt_Notes: eq.Filter_Belt_Notes || '',
+            Filter_Size: oldFiltersList[0] ? formatFilterLabel(oldFiltersList[0]) : (eq.Filter_1_Size_Type || eq.Filter_Size || ''),
+            Filter_Qty: oldFiltersList[0]?.qty || eq.Filter_1_Qty || eq.Filter_Qty || '',
+            Belt_Size: oldBeltsList[0]?.size || eq.Belt_1_Size || eq.Belt_Size || '',
+            Belt_Qty: oldBeltsList[0]?.qty || eq.Belt_1_Qty || eq.Belt_Qty || '',
             Additional_Materials_Required: getEqAdditionalMaterialsText(eq)
         };
         const newValues = {
@@ -1457,15 +1682,21 @@
             Serial: formatUpperCode(document.getElementById('rc-serial').value),
             Location: formatLocationCase(document.getElementById('rc-location').value),
             Area_Served: formatLocationCase(document.getElementById('rc-area-served').value),
-            Filter_Size: document.getElementById('rc-fsize').value.trim(),
-            Filter_Qty: document.getElementById('rc-fqty').value.trim(),
-            Belt_Size: formatBeltSize(document.getElementById('rc-bsize').value),
-            Belt_Qty: document.getElementById('rc-bqty').value.trim(),
+            Filters: formatRcFiltersSummary(cleanedFilters),
+            Belts: formatRcBeltsSummary(cleanedBelts),
+            Filter_Belt_Notes: document.getElementById('rc-fb-notes').value.trim(),
+            Filter_Size: f1 ? formatFilterLabel(f1) : '',
+            Filter_Qty: f1?.qty || '',
+            Belt_Size: b1?.size || '',
+            Belt_Qty: b1?.qty || '',
             Additional_Materials_Required: document.getElementById('rc-addl-materials').value.trim()
         };
         const techNote = document.getElementById('rc-note').value.trim();
 
-        const hasFieldChange = Object.keys(oldValues).some(k => String(oldValues[k]).trim() !== String(newValues[k]).trim());
+        const hasFieldChange = Object.keys(oldValues).some(k => String(oldValues[k]).trim() !== String(newValues[k]).trim())
+            || JSON.stringify(oldFiltersList) !== JSON.stringify(cleanedFilters)
+            || JSON.stringify(oldBeltsList) !== JSON.stringify(cleanedBelts);
+
         if (!hasFieldChange && !pendingChangePlatePhoto && !techNote) {
             return showToast('Make at least one change, add a note, or attach a data plate photo.', 'warning');
         }
@@ -1483,6 +1714,10 @@
                 equipmentType: localUnit.equipmentType,
                 oldValues,
                 newValues,
+                oldFilters: oldFiltersList,
+                newFilters: cleanedFilters,
+                oldBelts: oldBeltsList,
+                newBelts: cleanedBelts,
                 dataPlatePhoto: pendingChangePlatePhoto || '',
                 techNote,
                 submittedBy: window.currentUserProfile?.name || 'Technician',

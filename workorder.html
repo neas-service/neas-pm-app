@@ -390,6 +390,22 @@
         ) || null;
     }
 
+    function formatWoSubUnit(u, prefix, index, totalCount) {
+        if (!u) return '';
+        const desig = String(u.designator || '').trim();
+        const loc = String(u.location || '').trim();
+        const label = desig
+            ? `${prefix} ${desig}`
+            : `${prefix}${totalCount > 1 ? ` ${index + 1}` : ''}`;
+        const details = [
+            u.manufacturer,
+            u.model ? `Mod: ${u.model}` : '',
+            u.serial ? `S/N: ${u.serial}` : '',
+            loc ? `Loc: ${loc}` : ''
+        ].filter(Boolean).join(' • ');
+        return details ? `${label}: ${details}` : '';
+    }
+
     function formatWoUnitSummary(eq) {
         if (!eq) return '';
         const typeNorm = normalizeType(eq.Equipment_Type);
@@ -399,13 +415,13 @@
 
         if (typeNorm === 'split system' && (Array.isArray(eq.outdoorUnits) || Array.isArray(eq.indoorUnits))) {
             const parts = [];
-            (eq.outdoorUnits || []).forEach((u, i) => {
-                const t = [u.manufacturer, u.model ? `Mod: ${u.model}` : '', u.serial ? `S/N: ${u.serial}` : ''].filter(Boolean).join(' • ');
-                if (t) parts.push(`Outdoor${(eq.outdoorUnits || []).length > 1 ? ` ${i + 1}` : ''}: ${t}`);
+            (eq.outdoorUnits || []).forEach((u, i, a) => {
+                const t = formatWoSubUnit(u, 'Outdoor', i, a.length);
+                if (t) parts.push(t);
             });
-            (eq.indoorUnits || []).forEach((u, i) => {
-                const t = [u.manufacturer, u.model ? `Mod: ${u.model}` : '', u.serial ? `S/N: ${u.serial}` : ''].filter(Boolean).join(' • ');
-                if (t) parts.push(`Indoor${(eq.indoorUnits || []).length > 1 ? ` ${i + 1}` : ''}: ${t}`);
+            (eq.indoorUnits || []).forEach((u, i, a) => {
+                const t = formatWoSubUnit(u, 'Indoor', i, a.length);
+                if (t) parts.push(t);
             });
             makeModel = parts.join(' | ');
         } else if (typeNorm === 'walk-in cooler/freezer' && (eq.isRackSystem || eq.condenserUnit || Array.isArray(eq.evaporatorUnits))) {
@@ -413,13 +429,12 @@
             if (eq.isRackSystem) {
                 parts.push('Condenser: Rack System');
             } else if (eq.condenserUnit) {
-                const c = eq.condenserUnit;
-                const t = [c.manufacturer, c.model ? `Mod: ${c.model}` : '', c.serial ? `S/N: ${c.serial}` : ''].filter(Boolean).join(' • ');
-                if (t) parts.push(`Condenser: ${t}`);
+                const t = formatWoSubUnit(eq.condenserUnit, 'Condenser', 0, 1);
+                if (t) parts.push(t);
             }
-            (eq.evaporatorUnits || []).forEach((u, i) => {
-                const t = [u.manufacturer, u.model ? `Mod: ${u.model}` : '', u.serial ? `S/N: ${u.serial}` : ''].filter(Boolean).join(' • ');
-                if (t) parts.push(`Evap${(eq.evaporatorUnits || []).length > 1 ? ` ${i + 1}` : ''}: ${t}`);
+            (eq.evaporatorUnits || []).forEach((u, i, a) => {
+                const t = formatWoSubUnit(u, 'Evap', i, a.length);
+                if (t) parts.push(t);
             });
             makeModel = parts.join(' | ');
         } else {
@@ -475,10 +490,10 @@
             const eq = findEquipmentForUnit(u);
             if (!eq) return;
 
-            // Filters (new array or legacy fields)
+            // Filters (new array w/ Washable & Special support, or legacy fields)
             if (Array.isArray(eq.filters) && eq.filters.length > 0) {
                 eq.filters.forEach(f => {
-                    const label = [f.size, f.type || 'MERV 8'].filter(Boolean).join(' ');
+                    const label = formatFilterLabel(f);
                     addMaterial(filterMap, label, f.qty, u.equipmentTag);
                 });
             } else {
@@ -526,14 +541,18 @@
                 addAdditionalEntry(additionalMap, `Fuel: ${fuelSrc}`, u.equipmentTag);
             }
 
-            // Additional Materials filtered by Work Order Visit Type(s)
+            // Additional Materials filtered by Work Order Visit Type(s) (supports multi-visitTypes array & legacy visitType)
             if (Array.isArray(eq.additionalMaterials)) {
                 eq.additionalMaterials.forEach(m => {
                     const itemText = String(m?.item || '').trim();
                     if (isBlankMaterial(itemText)) return;
-                    const vtNorm = normalizeType(m?.visitType);
-                    if (!vtNorm || woVisitTypesNorm.size === 0 || woVisitTypesNorm.has(vtNorm)) {
-                        addAdditionalEntry(additionalMap, m.visitType ? `${itemText} (${m.visitType})` : itemText, u.equipmentTag);
+                    const matVts = Array.isArray(m?.visitTypes)
+                        ? m.visitTypes.map(v => String(v || '').trim()).filter(Boolean)
+                        : (m?.visitType ? [String(m.visitType).trim()] : []);
+                    const matVtsNorm = matVts.map(normalizeType).filter(Boolean);
+                    const matches = matVtsNorm.length === 0 || woVisitTypesNorm.size === 0 || matVtsNorm.some(v => woVisitTypesNorm.has(v));
+                    if (matches) {
+                        addAdditionalEntry(additionalMap, matVts.length ? `${itemText} (${matVts.join(', ')})` : itemText, u.equipmentTag);
                     }
                 });
             } else {

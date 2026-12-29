@@ -296,15 +296,26 @@
                         const techNames = getWoTechNames(wo) || 'Unassigned';
                         const deletable = canDeleteWo(wo);
                         const seasonalLabel = getSeasonalInspectionLabel(wo.visitMonth || wo.completedDate || wo.scheduledDate);
+                        const myId = window.currentUserProfile?.id || '';
+                        const viewedIds = Array.isArray(wo.viewedByTechIds) ? wo.viewedByTechIds : [];
+                        const isNewForMe = !admin
+                            && wo.status !== 'Approved & Closed'
+                            && Array.isArray(wo.assignedTechIds) && wo.assignedTechIds.includes(myId)
+                            && !viewedIds.includes(myId);
+                        const sentAt = getWorkOrderSentTimestamp(wo);
+                        const canEmailFromCard = admin && wo.status !== 'Approved & Closed' && (wo.assignedTechIds || []).length > 0;
 
                         return `
-                            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:border-slate-300 transition text-xs">
+                            <div class="bg-white rounded-2xl border ${isNewForMe ? 'border-red-300 ring-1 ring-red-100' : 'border-slate-200'} shadow-sm p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:border-slate-300 transition text-xs">
                                 <div class="space-y-1.5 min-w-0 flex-1">
                                     <div class="flex flex-wrap items-center gap-2">
                                         <a href="workorder.html?id=${encodeURIComponent(wo.id)}" class="font-mono text-base font-extrabold text-blue-600 hover:underline">WO #${esc(wo.woNumber)}</a>
+                                        ${isNewForMe ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-red-600 text-white tracking-wide shadow-xs">NEW</span>` : ''}
                                         <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${getStatusBadgeClass(wo.status)}">${esc(wo.status)}</span>
                                         <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800">${esc(seasonalLabel)}${wo.visitMonth ? ` (${esc(wo.visitMonth)})` : ''}</span>
                                         ${failCount > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${failCount} Fail</span>` : ''}
+                                        ${admin && sentAt ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800" title="Sent on ${esc(formatEmailLogDateTime(sentAt))}"><i class="fa-solid fa-envelope-circle-check mr-1"></i>Sent ${esc(formatTimeSince(sentAt))}</span>` : ''}
+                                        ${admin && !sentAt && wo.status !== 'Approved & Closed' ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500">Not Emailed</span>` : ''}
                                     </div>
                                     <div class="text-sm font-extrabold text-slate-900 truncate">${esc(site ? `${site.Customer_Name} — ${site.Site_Name}` : wo.siteKey)}</div>
                                     <div class="text-[11px] text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
@@ -321,6 +332,15 @@
                                 </div>
 
                                 <div class="flex flex-wrap items-center gap-2 shrink-0">
+                                    ${canEmailFromCard ? (sentAt ? `
+                                        <button type="button" onclick="emailWoTechsFromDashboard('${esc(wo.id)}', 'reminder')" class="px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 font-bold shadow-xs">
+                                            <i class="fa-solid fa-bell mr-1.5"></i>Send Reminder
+                                        </button>
+                                    ` : `
+                                        <button type="button" onclick="emailWoTechsFromDashboard('${esc(wo.id)}', 'assignment')" class="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-xs">
+                                            <i class="fa-solid fa-envelope mr-1.5"></i>Email Techs
+                                        </button>
+                                    `) : ''}
                                     <a href="workorder.html?id=${encodeURIComponent(wo.id)}" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm">
                                         <i class="fa-solid fa-arrow-right mr-1.5"></i>Open Work Order
                                     </a>
@@ -336,6 +356,13 @@
                 </div>
             `}
         `;
+    }
+
+    async function emailWoTechsFromDashboard(woId, type = 'assignment') {
+        const wo = workOrders.find(x => x.id === woId);
+        if (!wo) return;
+        const site = getSiteByKey(wo.siteKey);
+        await sendWorkOrderTechEmail(wo, site, users, type);
     }
 
     /* =====================================================================
@@ -934,6 +961,8 @@
                 assignedTechIds,
                 dispatchNotes: String(newWoNotes || '').trim(),
                 status: 'Open',
+                viewedByTechIds: [],
+                emailLog: [],
                 unitInspections,
                 createdBy: window.currentUserProfile?.name || 'Office Admin',
                 createdAt: now,

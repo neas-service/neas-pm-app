@@ -341,7 +341,7 @@
                                 <div>
                                     <div class="font-mono text-sm font-extrabold text-blue-600">${esc(wo.woNumber)}</div>
                                     <div class="text-xs font-bold text-slate-800 mt-0.5">${esc(wo.siteKey)}</div>
-                                    <div class="text-[11px] text-slate-500">${esc(getSeasonalInspectionLabel(wo.completedDate || wo.scheduledDate))} • ${esc((wo.inspectionTypes || []).join(', '))} • ${(wo.unitInspections || []).length} unit(s)</div>
+                                    <div class="text-[11px] text-slate-500">${esc(getSeasonalInspectionLabel(wo.visitMonth || wo.completedDate || wo.scheduledDate))} • ${esc((wo.inspectionTypes || []).join(', '))} • ${(wo.unitInspections || []).length} unit(s)</div>
                                 </div>
                                 <span class="px-2.5 py-1 rounded-full text-[10px] font-bold ${getStatusBadgeClass(wo.status)}">${esc(wo.status)}</span>
                             </a>
@@ -602,12 +602,25 @@
         });
     }
 
+    function hasChecklistReadingOrEntry(c) {
+        if (!c || normalizeType(c.status) === 'n/a') return false;
+        if (String(c.reading || '').trim()) return true;
+        if (Array.isArray(c.fuelTypes) && c.fuelTypes.length > 0) return true;
+        if (Array.isArray(c.controlTypes) && c.controlTypes.length > 0) return true;
+        if (Array.isArray(c.voltageEntries) && c.voltageEntries.some(e => String(e.l1l2 || '').trim() || String(e.ratedVoltage || '').trim())) return true;
+        if (Array.isArray(c.amperageEntries) && c.amperageEntries.some(e => String(e.fla || '').trim() || String(e.l1 || '').trim() || String(e.l2 || '').trim() || String(e.l3 || '').trim())) return true;
+        if (Array.isArray(c.tempEntries) && c.tempEntries.some(e => String(e.val1 || '').trim() || String(e.val2 || '').trim())) return true;
+        const r = c.readings || {};
+        if (r.o2 || r.co2 || r.co || r.stackTemp || r.efficiency) return true;
+        if ((c.Task_Group_Mode === 'Combustion_Analysis' || c.Task_Group_Mode === 'Combustion' || /combustion/i.test(c.Task_Description || '')) && Array.isArray(c.photos) && c.photos.length > 0) return true;
+        return false;
+    }
+
     function isChecklistItemAnswered(c) {
         if (!c) return false;
         if (c.status) return true;
-        if (Array.isArray(c.fuelTypes) && c.fuelTypes.length > 0) return true;
-        if (Array.isArray(c.controlTypes) && c.controlTypes.length > 0) return true;
-        return false;
+        if (c.flaggedDeficiency) return true;
+        return hasChecklistReadingOrEntry(c);
     }
 
     function splitSemicolonList(val) {
@@ -619,6 +632,7 @@
     }
 
     function isChecklistItemFail(item) {
+        if (item?.flaggedDeficiency && normalizeType(item?.status) !== 'n/a') return true;
         const st = String(item?.status || '').trim();
         if (!st || normalizeType(st) === 'n/a') return false;
         const raw = String(item?.Trigger_Fail_On || '').trim();
@@ -630,14 +644,17 @@
     function isChecklistItemPositive(item) {
         if (isChecklistItemFail(item)) return false;
         const norm = normalizeType(item?.status);
-        return ['pass', 'done', 'replaced', 'complete'].includes(norm);
+        if (['pass', 'done', 'replaced', 'complete'].includes(norm)) return true;
+        if (!norm && hasChecklistReadingOrEntry(item)) return true;
+        return false;
     }
 
     function getPdfResultClass(item, isMultiRecorded) {
         if (isChecklistItemFail(item)) return 'text-rose-700 bg-rose-50';
         const norm = normalizeType(item?.status);
+        if (norm === 'not done') return 'text-rose-700 bg-rose-50';
         if (isMultiRecorded || ['pass', 'done', 'replaced', 'complete'].includes(norm)) return 'text-emerald-700';
-        if (['not done', 'not replaced'].includes(norm)) return 'text-amber-700 bg-amber-50';
+        if (norm === 'not replaced') return 'text-amber-700 bg-amber-50';
         if (norm === 'change') return 'text-blue-700 bg-blue-50';
         return 'text-slate-500';
     }
@@ -666,7 +683,7 @@
         const extraContactCount = Math.max(0, contacts.length - 1);
         const telHref = buildTelHref(primaryContact?.phone || '');
         const siteAddress = formatSiteAddress(currentSite);
-        const seasonalLabel = getSeasonalInspectionLabel(currentWo.completedDate || currentWo.scheduledDate);
+        const seasonalLabel = getSeasonalInspectionLabel(currentWo.visitMonth || currentWo.completedDate || currentWo.scheduledDate);
 
         const pullList = buildMaterialsPullList();
         const hasAnyMaterials = pullList.filters.length > 0 || pullList.belts.length > 0 || pullList.additional.length > 0;
@@ -709,7 +726,7 @@
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="font-mono text-xl font-extrabold text-blue-600">WO #${esc(currentWo.woNumber)}</span>
                             <span class="px-2.5 py-1 rounded-full text-xs font-bold ${getStatusBadgeClass(currentWo.status)}">${esc(currentWo.status)}</span>
-                            <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-800">${esc(seasonalLabel)}</span>
+                            <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-800">${esc(seasonalLabel)}${currentWo.visitMonth ? ` (${esc(currentWo.visitMonth)})` : ''}</span>
                             ${totalFails > 0 ? `<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${totalFails} Deficienc${totalFails === 1 ? 'y' : 'ies'}</span>` : ''}
                         </div>
                         <h2 class="text-base sm:text-lg font-extrabold text-slate-900">${esc(currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey)}</h2>
@@ -1026,12 +1043,29 @@
         }
     }
 
+    function getCurrentSiteContractMonths() {
+        if (!currentSite) return [];
+        const raw = Array.isArray(currentSite.visitMonths) && currentSite.visitMonths.length
+            ? currentSite.visitMonths
+            : String(currentSite.Visit_Months || '').split(/[;,]/).map(s => s.trim()).filter(Boolean);
+        const out = [];
+        raw.forEach(m => {
+            const abbr = String(m || '').trim().slice(0, 3).toLowerCase();
+            const match = MASTER_VISIT_MONTHS.find(mm => mm.toLowerCase() === abbr);
+            if (match && !out.includes(match)) out.push(match);
+        });
+        return out;
+    }
+
     function openEditWoModal() {
         const fieldTechs = users.filter(u => u.role === 'Field Technician' && u.status !== 'Inactive');
         const assigned = new Set(currentWo.assignedTechIds || []);
+        const contractMonths = getCurrentSiteContractMonths();
+        const otherMonths = MASTER_VISIT_MONTHS.filter(m => !contractMonths.includes(m));
+        const curVisitMonth = String(currentWo.visitMonth || '').trim();
         const body = `
             <div class="space-y-4 text-xs">
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                         <label class="block font-bold text-slate-700 mb-1">Work Order #</label>
                         <input id="edit-wo-num" type="text" value="${esc(currentWo.woNumber)}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold">
@@ -1039,6 +1073,20 @@
                     <div>
                         <label class="block font-bold text-slate-700 mb-1">Scheduled Date</label>
                         <input id="edit-wo-date" type="date" value="${esc(currentWo.scheduledDate || todayStr())}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Contract Visit Month</label>
+                        <select id="edit-wo-visit-month" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                            <option value="" ${!curVisitMonth ? 'selected' : ''}>Use Scheduled Date</option>
+                            ${contractMonths.length > 0 ? `
+                                <optgroup label="Contracted Visit Months">
+                                    ${contractMonths.map(m => `<option value="${m}" ${curVisitMonth === m ? 'selected' : ''}>${m} (${getSeasonalInspectionLabel(m).replace(' Inspection', '')})</option>`).join('')}
+                                </optgroup>
+                                <optgroup label="Other Months">
+                                    ${otherMonths.map(m => `<option value="${m}" ${curVisitMonth === m ? 'selected' : ''}>${m} (${getSeasonalInspectionLabel(m).replace(' Inspection', '')})</option>`).join('')}
+                                </optgroup>
+                            ` : MASTER_VISIT_MONTHS.map(m => `<option value="${m}" ${curVisitMonth === m ? 'selected' : ''}>${m} (${getSeasonalInspectionLabel(m).replace(' Inspection', '')})</option>`).join('')}
+                        </select>
                     </div>
                 </div>
                 <div>
@@ -1068,6 +1116,7 @@
     async function saveWoEdits() {
         const woNumber = document.getElementById('edit-wo-num').value.trim();
         const scheduledDate = document.getElementById('edit-wo-date').value;
+        const visitMonth = (document.getElementById('edit-wo-visit-month')?.value || '').trim();
         const assignedTechIds = Array.from(document.querySelectorAll('input[name="edit-wo-tech"]:checked')).map(el => el.value);
         const dispatchNotes = document.getElementById('edit-wo-notes').value.trim();
 
@@ -1076,7 +1125,7 @@
 
         try {
             await db.collection('workOrders').doc(currentWo.id).update({
-                woNumber, scheduledDate, assignedTechIds, dispatchNotes,
+                woNumber, scheduledDate, visitMonth, assignedTechIds, dispatchNotes,
                 updatedAt: new Date().toISOString()
             });
             closeModal();
@@ -1252,7 +1301,7 @@
         const totalFails = units.reduce((sum, u) => sum + getVisibleChecklist(u, findEquipmentForUnit(u)).filter(c => isChecklistItemFail(c)).length, 0);
         const contactName = currentSite?.Contact_Name || currentSite?.Primary_Contact_Name || '';
         const siteAddress = formatSiteAddress(currentSite);
-        const seasonalLabel = getSeasonalInspectionLabel(currentWo.completedDate || currentWo.scheduledDate);
+        const seasonalLabel = getSeasonalInspectionLabel(currentWo.visitMonth || currentWo.completedDate || currentWo.scheduledDate);
 
         printEl.innerHTML = `
             <div class="max-w-4xl mx-auto text-slate-900">
@@ -1361,8 +1410,10 @@
                                 </thead>
                                 <tbody>
                                    ${getVisibleChecklist(u, eq).map(item => {
-                                        const isMultiRecorded = !item.status && ((item.fuelTypes || []).length > 0 || (item.controlTypes || []).length > 0);
-                                        const displayResult = item.status || (isMultiRecorded ? 'Recorded' : '—');
+                                        const isMultiRecorded = !item.status && hasChecklistReadingOrEntry(item);
+                                        const displayResult = item.flaggedDeficiency
+                                            ? 'Deficiency Flagged'
+                                            : (item.status || (isMultiRecorded ? 'Recorded' : '—'));
                                         const resultCls = getPdfResultClass(item, isMultiRecorded);
                                         const showOil = Boolean(item.isOil && !/\boil\b/i.test(item.Task_Description || ''));
 

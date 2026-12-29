@@ -78,6 +78,7 @@
         ['Serial', 'Serial #'],
         ['Location', 'Equipment Location'],
         ['Area_Served', 'Area Served'],
+        ['Fuel_Source', 'Fuel Source'],
         ['Filters', 'Filters'],
         ['Belts', 'Belts'],
         ['Filter_Belt_Notes', 'Filter / Belt Notes'],
@@ -975,10 +976,11 @@
 
                         const oldV = c.oldValues || {};
                         const newV = c.newValues || {};
+                        const isPartialSync = !('Manufacturer' in oldV) && !('Manufacturer' in newV) && !('Model' in oldV) && !('Model' in newV);
                         const visibleFields = CHANGE_FIELDS.filter(([k]) =>
                             (oldV[k] !== undefined && String(oldV[k]).trim() !== '') ||
                             (newV[k] !== undefined && String(newV[k]).trim() !== '') ||
-                            ['Manufacturer', 'Model', 'Serial', 'Location', 'Area_Served'].includes(k)
+                            (!isPartialSync && ['Manufacturer', 'Model', 'Serial', 'Location', 'Area_Served'].includes(k))
                         );
                         const changedCount = visibleFields.filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim()).length;
 
@@ -1131,11 +1133,15 @@
 
         const oldV = c.oldValues || {};
         const newV = c.newValues || {};
+        const isPartial = !('Manufacturer' in oldV) && !('Manufacturer' in newV) && !('Model' in oldV) && !('Model' in newV);
+        const fieldsToEdit = isPartial
+            ? CHANGE_FIELDS.filter(([key]) => (key in oldV) || (key in newV))
+            : CHANGE_FIELDS;
 
         const body = `
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                ${CHANGE_FIELDS.map(([key, label]) => `
-                    <div>
+                ${fieldsToEdit.map(([key, label]) => `
+                    <div class="${fieldsToEdit.length <= 2 ? 'sm:col-span-2' : ''}">
                         <label class="block font-bold text-slate-700 mb-1">${esc(label)}</label>
                         <input id="edit-chg-${esc(key)}" type="text" value="${esc(newV[key] || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
                         <div class="text-[10px] text-slate-400 mt-0.5">Current: ${esc(oldV[key] || '—')}</div>
@@ -1171,16 +1177,29 @@
             return;
         }
 
-        const newValues = {};
+        const newValues = { ...(c.newValues || {}) };
+        const updateDoc = {
+            editedBy: window.currentUserProfile?.name || 'Office Admin',
+            editedAt: new Date().toISOString()
+        };
+
         CHANGE_FIELDS.forEach(([key]) => {
-            newValues[key] = (document.getElementById(`edit-chg-${key}`)?.value || '').trim();
+            const el = document.getElementById(`edit-chg-${key}`);
+            if (!el) return;
+            const val = el.value.trim();
+            if (key === 'Fuel_Source' && val !== String(c.newValues?.Fuel_Source || '').trim()) {
+                updateDoc.newFuelSources = firebase.firestore.FieldValue.delete();
+                updateDoc.newFuelOther = firebase.firestore.FieldValue.delete();
+            }
+            if (key === 'Additional_Materials_Required' && val !== String(c.newValues?.Additional_Materials_Required || '').trim()) {
+                updateDoc.newAdditionalMaterials = firebase.firestore.FieldValue.delete();
+            }
+            newValues[key] = val;
         });
+        updateDoc.newValues = newValues;
+
         try {
-            await db.collection('changeQueue').doc(changeId).update({
-                newValues,
-                editedBy: window.currentUserProfile?.name || 'Office Admin',
-                editedAt: new Date().toISOString()
-            });
+            await db.collection('changeQueue').doc(changeId).update(updateDoc);
             closeModal();
             showToast('Change request updated.', 'success');
         } catch (err) {
@@ -1228,28 +1247,88 @@
         const updatePayload = {
             siteKey: c.siteKey,
             Equipment_ID: c.equipmentTag,
-            Manufacturer: newV.Manufacturer || '',
-            Model: newV.Model || '',
-            Serial: newV.Serial || '',
-            Equipment_Location: newV.Location || '',
-            Location: newV.Location || '',
-            Area_Served: newV.Area_Served || '',
-            Filter_1_Size_Type: newV.Filter_Size || '',
-            Filter_1_Qty: newV.Filter_Qty || '',
-            Belt_1_Size: newV.Belt_Size || '',
-            Belt_1_Qty: newV.Belt_Qty || '',
-            Filter_Size: newV.Filter_Size || '',
-            Filter_Qty: newV.Filter_Qty || '',
-            Belt_Size: newV.Belt_Size || '',
-            Belt_Qty: newV.Belt_Qty || '',
             updatedAt: new Date().toISOString()
         };
+
+        if (newV.Manufacturer !== undefined) updatePayload.Manufacturer = newV.Manufacturer || '';
+        if (newV.Make !== undefined && updatePayload.Manufacturer === undefined) updatePayload.Manufacturer = newV.Make || '';
+        if (newV.Model !== undefined) updatePayload.Model = newV.Model || '';
+        if (newV.Serial !== undefined) updatePayload.Serial = newV.Serial || '';
+        if (newV.Serial_Number !== undefined && updatePayload.Serial === undefined) updatePayload.Serial = newV.Serial_Number || '';
+        if (newV.Location !== undefined) {
+            updatePayload.Equipment_Location = newV.Location || '';
+            updatePayload.Location = newV.Location || '';
+        }
+        if (newV.Area_Served !== undefined) updatePayload.Area_Served = newV.Area_Served || '';
+        if (newV.Filter_Size !== undefined) {
+            updatePayload.Filter_1_Size_Type = newV.Filter_Size || '';
+            updatePayload.Filter_Size = newV.Filter_Size || '';
+        }
+        if (newV.Filter_Qty !== undefined) {
+            updatePayload.Filter_1_Qty = newV.Filter_Qty || '';
+            updatePayload.Filter_Qty = newV.Filter_Qty || '';
+        }
+        if (newV.Belt_Size !== undefined) {
+            updatePayload.Belt_1_Size = newV.Belt_Size || '';
+            updatePayload.Belt_Size = newV.Belt_Size || '';
+        }
+        if (newV.Belt_Qty !== undefined) {
+            updatePayload.Belt_1_Qty = newV.Belt_Qty || '';
+            updatePayload.Belt_Qty = newV.Belt_Qty || '';
+        }
         if (newV.Filter_Belt_Notes !== undefined) {
             updatePayload.Filter_Belt_Notes = newV.Filter_Belt_Notes || '';
         }
-        if (newV.Additional_Materials_Required !== undefined) {
-            updatePayload.Additional_Materials_Required = newV.Additional_Materials_Required || '';
+
+        // Fuel Source (structured array + summary string)
+        if (newV.Fuel_Source !== undefined || Array.isArray(c.newFuelSources)) {
+            if (Array.isArray(c.newFuelSources)) {
+                updatePayload.fuelSources = c.newFuelSources;
+                updatePayload.fuelSourceOther = c.newFuelOther || '';
+                updatePayload.Fuel_Source = newV.Fuel_Source !== undefined
+                    ? newV.Fuel_Source
+                    : [...c.newFuelSources, ...(c.newFuelOther ? [c.newFuelOther] : [])].join(', ');
+            } else {
+                const rawFuel = String(newV.Fuel_Source || '').trim();
+                const knownFuelMap = new Map(MASTER_FUEL_SOURCES.map(f => [normalizeType(f), f]));
+                const parsedFuelSources = [];
+                const otherFuelParts = [];
+                rawFuel.split(/[;,]/).map(s => s.trim()).filter(Boolean).forEach(tok => {
+                    const match = knownFuelMap.get(normalizeType(tok));
+                    if (match) {
+                        if (!parsedFuelSources.includes(match)) parsedFuelSources.push(match);
+                    } else {
+                        otherFuelParts.push(tok);
+                    }
+                });
+                updatePayload.fuelSources = parsedFuelSources;
+                updatePayload.fuelSourceOther = otherFuelParts.join(', ');
+                updatePayload.Fuel_Source = rawFuel;
+            }
         }
+
+        // Additional Materials (structured array with Visit Types + summary string)
+        if (newV.Additional_Materials_Required !== undefined || Array.isArray(c.newAdditionalMaterials)) {
+            if (Array.isArray(c.newAdditionalMaterials)) {
+                updatePayload.additionalMaterials = c.newAdditionalMaterials;
+                updatePayload.Additional_Materials_Required = newV.Additional_Materials_Required !== undefined
+                    ? newV.Additional_Materials_Required
+                    : c.newAdditionalMaterials.map(m => (Array.isArray(m.visitTypes) && m.visitTypes.length) ? `${m.item} (${m.visitTypes.join(', ')})` : m.item).join('; ');
+            } else {
+                const rawMats = String(newV.Additional_Materials_Required || '').trim();
+                updatePayload.Additional_Materials_Required = rawMats;
+                updatePayload.additionalMaterials = rawMats
+                    ? rawMats.split(/[;]+/).map(s => s.trim()).filter(Boolean).map(entry => {
+                        const match = entry.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+                        if (match && match[1].trim()) {
+                            return { item: match[1].trim(), visitTypes: match[2].split(',').map(v => v.trim()).filter(Boolean) };
+                        }
+                        return { item: entry, visitTypes: [] };
+                    })
+                    : [];
+            }
+        }
+
         if (Array.isArray(c.newFilters)) {
             updatePayload.filters = c.newFilters;
             if (c.newFilters[1]) {

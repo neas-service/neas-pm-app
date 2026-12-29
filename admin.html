@@ -702,16 +702,16 @@
                 'ACME,01,WIC-1,Walk-In Cooler/Freezer,Active,Back Prep Area,Produce Cooler,,,,Yes,Heatcraft,LET090BE,444555666,,,,,,,,,,R-448A,Electric,Drain line cleaner,Refrigeration Walk-Thru,,'
             ].join('\n') + '\n',
             tasks: [
-                'Sort_Order,Task_Description,Equipment_Types,Visit_Types,Component,Task_Group_Mode,Response_Options,Require_Notes_On,Trigger_Fail_On,Reading_Label,Requires_Photo_On_Fail,Conditional_Rule',
-                '10,Indicate type of fuel,Package Unit; Boiler; Unit Heater/Furnace; HRU/ERU/MAU,Heat; Annual,,Standard,,,,,No,',
-                '20,Indicate type of control,ALL,ALL,,Standard,,,,,No,',
-                '30,"Inspect cabinet, panels, and latches",Package Unit; AHU,ALL,,Grouped,Pass;Fail;N/A,Fail,Fail,,Yes,',
-                '40,Check & replace air filters,Package Unit; AHU; Split System; Unit Heater/Furnace; HRU/ERU/MAU,ALL,,Standard,Replaced;Not Replaced;N/A,Not Replaced,,,No,',
-                '50,Inspect outdoor condensing unit and clean coil,Split System,Cool,Outdoor,Standard,Pass;Fail;N/A,Fail,Fail,,Yes,',
-                '60,Inspect indoor head and flush condensate drain,Split System,Cool,Indoor,Standard,Pass;Fail;N/A,Fail,Fail,,Yes,',
-                '70,Clean condenser coil and check compressor amps,Walk-In Cooler/Freezer,Refrigeration Diagnostic,Condenser,Standard,Pass;Fail;N/A,Fail,Fail,,Yes,',
-                '80,Inspect evaporator coil fans and drain pan,Walk-In Cooler/Freezer,Refrigeration Diagnostic,Evaporator,Standard,Pass;Fail;N/A,Fail,Fail,,Yes,',
-                '90,Record nozzle size/type/degree,Boiler; Unit Heater/Furnace,Heat; Annual,,Individual_Reading,Replaced;Not Replaced;N/A,Not Replaced,,Nozzle Size/Type/Degree,No,Oil'
+                'Sort_Order,Task_Description,Equipment_Types,Visit_Types,Component,Task_Group_Mode,Response_Options,Require_Notes_On,Trigger_Fail_On,Reading_Label,Requires_Photo_On_Fail,Requires_Photo_Always,Conditional_Rule',
+                '10,Indicate type of fuel,Package Unit; Boiler; Unit Heater/Furnace; HRU/ERU/MAU,Heat; Annual,,Standard,,,,,No,No,',
+                '20,Indicate type of control,ALL,ALL,,Standard,,,,,No,No,',
+                '30,"Inspect cabinet, panels, and latches",Package Unit; AHU,ALL,,Grouped,Done;Not Done;N/A,Not Done,Not Done,,Yes,No,',
+                '40,Check & replace air filters,Package Unit; AHU; Split System; Unit Heater/Furnace; HRU/ERU/MAU,ALL,,Standard,Replaced;Not Replaced;N/A,Not Replaced,,,No,No,',
+                '50,Inspect outdoor condensing unit and clean coil,Split System,Cool,Outdoor,Standard,Pass;Fail;N/A,Fail,Fail,,Yes,No,',
+                '60,Inspect indoor head and flush condensate drain,Split System,Cool,Indoor,Standard,Pass;Fail;N/A,Fail,Fail,,Yes,No,',
+                '70,Clean condenser coil and check compressor amps,Walk-In Cooler/Freezer,Refrigeration Diagnostic,Condenser,Standard,Pass;Fail;N/A,Fail,Fail,,Yes,No,',
+                '80,Inspect evaporator coil fans and drain pan,Walk-In Cooler/Freezer,Refrigeration Diagnostic,Evaporator,Standard,Pass;Fail;N/A,Fail,Fail,,Yes,No,',
+                '90,Record nozzle size/type/degree,Boiler; Unit Heater/Furnace,Heat; Annual,,Individual_Reading,,,,Nozzle Size/Type/Degree,No,No,Oil'
             ].join('\n') + '\n'
         };
         const blob = new Blob([templates[type]], { type: 'text/csv;charset=utf-8;' });

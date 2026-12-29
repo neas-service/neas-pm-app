@@ -42,6 +42,7 @@
         'Natural Gas',
         'Propane',
         'Electric',
+        'Hot Water/Glycol',
         'Other'
     ];
 
@@ -173,6 +174,7 @@
 
             currentEquipment = eqDoc.exists ? { id: eqDoc.id, ...eqDoc.data() } : null;
             currentInclusions = incSnap.empty ? null : { id: incSnap.docs[0].id, ...incSnap.docs[0].data() };
+            prepopulateFuelSourceFromEquipment(localUnit, currentEquipment);
             renderInspectPage();
             window.scrollTo(0, 0);
         } catch (err) {
@@ -1269,6 +1271,224 @@
         }
     }
 
+    function parseEquipmentFuelSpecs(eq) {
+        if (!eq) return { masterList: [], other: '', display: '' };
+        const rawList = Array.isArray(eq.fuelSources) && eq.fuelSources.length > 0
+            ? [...eq.fuelSources, ...(eq.fuelSourceOther ? [eq.fuelSourceOther] : [])]
+            : String(eq.Fuel_Source || '').split(/[;,]/).map(s => s.trim()).filter(Boolean);
+
+        const knownMap = new Map(
+            FUEL_TYPE_OPTIONS.filter(o => o !== 'Other').map(o => [normalizeType(o), o])
+        );
+        const masterSet = new Set();
+        const otherParts = [];
+
+        rawList.forEach(tok => {
+            const clean = String(tok || '').trim();
+            if (!clean) return;
+            const norm = normalizeType(clean);
+            if (knownMap.has(norm)) {
+                masterSet.add(knownMap.get(norm));
+            } else if (norm === 'oil') {
+                masterSet.add('Fuel Oil');
+            } else if (norm === 'gas' || norm === 'nat gas') {
+                masterSet.add('Natural Gas');
+            } else if (norm !== 'other') {
+                otherParts.push(clean);
+            }
+        });
+
+        const masterList = FUEL_TYPE_OPTIONS.filter(o => o !== 'Other' && masterSet.has(o));
+        const other = otherParts.join(', ');
+        const display = [...masterList, ...(other ? [other] : [])].join(', ');
+        return { masterList, other, display };
+    }
+
+    function prepopulateFuelSourceFromEquipment(unit, eq) {
+        if (!unit || !eq || !Array.isArray(unit.checklist)) return;
+        const parsed = parseEquipmentFuelSpecs(eq);
+        if (parsed.masterList.length === 0 && !parsed.other) return;
+
+        unit.checklist.forEach(item => {
+            if (getTaskCardType(item) !== 'fuel') return;
+            const alreadyAnswered = Boolean(item.status)
+                || (Array.isArray(item.fuelTypes) && item.fuelTypes.length > 0)
+                || Boolean(String(item.fuelOther || '').trim());
+            if (alreadyAnswered) return;
+
+            item.fuelTypes = [...parsed.masterList];
+            if (parsed.other) {
+                item.fuelTypes.push('Other');
+                item.fuelOther = parsed.other;
+            }
+        });
+    }
+
+    function getNormalizedEquipmentMaterials(eq) {
+        if (!eq) return [];
+        if (Array.isArray(eq.additionalMaterials) && eq.additionalMaterials.length > 0) {
+            return eq.additionalMaterials
+                .filter(m => m && String(m.item || '').trim())
+                .map(m => {
+                    const vts = Array.isArray(m.visitTypes)
+                        ? m.visitTypes.map(v => String(v || '').trim()).filter(Boolean)
+                        : (m.visitType ? [String(m.visitType).trim()] : []);
+                    return { item: String(m.item).trim(), visitTypes: Array.from(new Set(vts)) };
+                });
+        }
+        const raw = String(eq.Additional_Materials_Required || '').trim();
+        if (!raw) return [];
+        return raw.split(/[;]+/).map(s => s.trim()).filter(Boolean).map(entry => {
+            const match = entry.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+            if (match && match[1].trim()) {
+                const vts = match[2].split(',').map(v => v.trim()).filter(Boolean);
+                return { item: match[1].trim(), visitTypes: Array.from(new Set(vts)) };
+            }
+            return { item: entry, visitTypes: [] };
+        });
+    }
+
+    function formatMaterialsArraySummary(list) {
+        return (list || [])
+            .filter(m => m && String(m.item || '').trim())
+            .map(m => {
+                const vts = Array.isArray(m.visitTypes) ? m.visitTypes.filter(Boolean) : [];
+                return vts.length ? `${m.item} (${vts.join(', ')})` : m.item;
+            })
+            .join('; ');
+    }
+
+    function upsertOilMaterialEntry(materialsList, prefix, rawValue) {
+        const val = String(rawValue || '').trim();
+        if (!val) return false;
+
+        const targetItem = `${prefix}: ${val}`;
+        const prefixLower = `${prefix.toLowerCase()}:`;
+        const valLower = val.toLowerCase();
+        const requiredVisits = ['Heat', 'Annual'];
+
+        const ensureVisits = (vts) => {
+            const merged = Array.isArray(vts) ? [...vts] : [];
+            requiredVisits.forEach(rv => {
+                if (!merged.some(x => normalizeType(x) === normalizeType(rv))) {
+                    merged.push(rv);
+                }
+            });
+            return merged;
+        };
+
+        // Look for an existing entry matching this oil part prefix or exact value
+        const idx = materialsList.findIndex(m => {
+            const itemLow = String(m.item || '').trim().toLowerCase();
+            return itemLow.startsWith(prefixLower) || itemLow === valLower;
+        });
+
+        if (idx !== -1) {
+            const cur = materialsList[idx];
+            const curItemClean = String(cur.item || '').trim();
+            const curVts = Array.isArray(cur.visitTypes) ? cur.visitTypes : [];
+            const nextVts = ensureVisits(curVts);
+            const sameItem = curItemClean.toLowerCase() === targetItem.toLowerCase();
+            const sameVts = curVts.length === nextVts.length
+                && nextVts.every(v => curVts.some(c => normalizeType(c) === normalizeType(v)));
+            if (sameItem && sameVts) return false;
+
+            materialsList[idx] = { item: targetItem, visitTypes: nextVts };
+            return true;
+        }
+
+        materialsList.push({ item: targetItem, visitTypes: [...requiredVisits] });
+        return true;
+    }
+
+    async function syncInspectionUpdatesToChangeQueue() {
+        const eq = currentEquipment || {};
+        const oldValues = {};
+        const newValues = {};
+        const changedLabels = [];
+        const extraPayload = {};
+
+        // 1. Check Fuel Source task
+        const fuelTask = (localUnit.checklist || []).find(c => getTaskCardType(c) === 'fuel');
+        if (fuelTask && fuelTask.status !== 'N/A' && Array.isArray(fuelTask.fuelTypes) && fuelTask.fuelTypes.length > 0) {
+            const oldFuel = parseEquipmentFuelSpecs(eq);
+            const newMaster = FUEL_TYPE_OPTIONS.filter(o => o !== 'Other' && fuelTask.fuelTypes.includes(o));
+            const newOther = fuelTask.fuelTypes.includes('Other') ? String(fuelTask.fuelOther || '').trim() : '';
+            const newDisplay = [...newMaster, ...(newOther ? [newOther] : [])].join(', ');
+
+            const oldKey = [...oldFuel.masterList.map(normalizeType).sort(), normalizeType(oldFuel.other)].join('|');
+            const newKey = [...newMaster.map(normalizeType).sort(), normalizeType(newOther)].join('|');
+
+            if (newDisplay && oldKey !== newKey) {
+                oldValues.Fuel_Source = oldFuel.display;
+                newValues.Fuel_Source = newDisplay;
+                extraPayload.newFuelSources = newMaster;
+                extraPayload.newFuelOther = newOther;
+                changedLabels.push('Fuel Source');
+            }
+        }
+
+        // 2. Check Oil Nozzle & Oil Filter/Strainer tasks when Fuel Oil is selected
+        if (isOilFuelSelected()) {
+            let nozzleVal = '';
+            let strainerVal = '';
+
+            (localUnit.checklist || []).forEach(item => {
+                if (isTaskHiddenByComponent(item)) return;
+                if (normalizeType(item.status) === 'n/a') return;
+                const desc = `${item.Task_Description || ''} ${item.Reading_Label || ''}`;
+                const val = String(item.reading || '').trim() || String(item.notes || '').trim();
+                if (!val) return;
+
+                if (!nozzleVal && /\bnozzle\b/i.test(desc)) {
+                    nozzleVal = val;
+                } else if (!strainerVal && /\b(strainer|oil\s*filter)\b/i.test(desc)) {
+                    strainerVal = val;
+                }
+            });
+
+            if (nozzleVal || strainerVal) {
+                const oldMats = getNormalizedEquipmentMaterials(eq);
+                const newMats = oldMats.map(m => ({ item: m.item, visitTypes: [...m.visitTypes] }));
+
+                const nozzleChanged = upsertOilMaterialEntry(newMats, 'Oil Nozzle', nozzleVal);
+                const strainerChanged = upsertOilMaterialEntry(newMats, 'Oil Filter & Strainer', strainerVal);
+
+                if (nozzleChanged || strainerChanged) {
+                    oldValues.Additional_Materials_Required = formatMaterialsArraySummary(oldMats);
+                    newValues.Additional_Materials_Required = formatMaterialsArraySummary(newMats);
+                    extraPayload.oldAdditionalMaterials = oldMats;
+                    extraPayload.newAdditionalMaterials = newMats;
+                    changedLabels.push('Oil Materials');
+                }
+            }
+        }
+
+        if (changedLabels.length === 0) return '';
+
+        const docId = `insp_${currentWo.id}__${localUnit.eqId}`.replace(/[\/\\.#$\[\]\s]+/g, '_').slice(0, 120);
+        await db.collection('changeQueue').doc(docId).set({
+            requestType: 'equipment',
+            source: 'Inspection Form',
+            status: 'Pending',
+            woId: currentWo.id,
+            woNumber: currentWo.woNumber,
+            siteKey: currentWo.siteKey,
+            customerSite: currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey,
+            eqId: localUnit.eqId,
+            equipmentTag: localUnit.equipmentTag,
+            equipmentType: localUnit.equipmentType,
+            oldValues,
+            newValues,
+            ...extraPayload,
+            techNote: `Auto-generated from unit inspection (${changedLabels.join(' & ')}).`,
+            submittedBy: window.currentUserProfile?.name || 'Technician',
+            submittedAt: new Date().toISOString()
+        }, { merge: true });
+
+        return changedLabels.join(' & ');
+    }
+
     async function syncDeficienciesForUnit() {
         const now = new Date().toISOString();
         const customerSite = currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey;
@@ -1325,7 +1545,19 @@
             console.error('Deficiency sync error:', err);
         }
 
-        showToast(`${localUnit.equipmentTag} inspection completed!`, 'success');
+        let syncedChangeLabel = '';
+        try {
+            syncedChangeLabel = await syncInspectionUpdatesToChangeQueue();
+        } catch (err) {
+            console.error('Inspection change queue sync error:', err);
+        }
+
+        showToast(
+            syncedChangeLabel
+                ? `${localUnit.equipmentTag} completed! ${syncedChangeLabel} sent to Change Queue.`
+                : `${localUnit.equipmentTag} inspection completed!`,
+            'success'
+        );
         const failedItems = getVisibleFailedTasks();
         if (failedItems.length > 0) {
             openPostInspectionNextStepsModal(failedItems);

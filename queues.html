@@ -654,6 +654,8 @@
 
         const now = new Date().toISOString();
         const author = window.currentUserProfile?.name || 'Office Admin';
+        const prevStatus = d.status || 'Open';
+        const statusChanged = selectedModalStatus !== prevStatus;
         const noteText = (document.getElementById('def-modal-note')?.value || '').trim();
         const existingLog = getDeficiencyNotesList(d);
 
@@ -663,9 +665,13 @@
             updatedAt: now
         };
 
-        if (noteText) {
+        if (statusChanged || noteText) {
+            const baseText = statusChanged
+                ? `Status changed from "${prevStatus}" to "${selectedModalStatus}"`
+                : `[${selectedModalStatus}]`;
+            const logText = noteText ? `${baseText} — ${noteText}` : baseText;
             existingLog.push({
-                text: `[${selectedModalStatus}] ${noteText}`,
+                text: logText,
                 author,
                 timestamp: now
             });
@@ -1959,6 +1965,8 @@
         if (!pr) return;
         const now = new Date().toISOString();
         const author = window.currentUserProfile?.name || 'Office Admin';
+        const prevStatus = pr.status || 'Pending';
+        const statusChanged = selectedPartsModalStatus !== prevStatus;
         const noteText = (document.getElementById('parts-modal-note')?.value || '').trim();
         const existingLog = Array.isArray(pr.officeNotes) ? [...pr.officeNotes] : [];
 
@@ -1967,8 +1975,12 @@
             updatedBy: author,
             updatedAt: now
         };
-        if (noteText) {
-            existingLog.push({ text: `[${selectedPartsModalStatus}] ${noteText}`, author, timestamp: now });
+        if (statusChanged || noteText) {
+            const baseText = statusChanged
+                ? `Status changed from "${prevStatus}" to "${selectedPartsModalStatus}"`
+                : `[${selectedPartsModalStatus}]`;
+            const logText = noteText ? `${baseText} — ${noteText}` : baseText;
+            existingLog.push({ text: logText, author, timestamp: now });
             payload.officeNotes = existingLog;
         }
 
@@ -2269,7 +2281,10 @@
         if (!r) return;
         const now = new Date().toISOString();
         const author = window.currentUserProfile?.name || 'Office Admin';
+        const prevStatus = r.status || 'Pending';
+        const statusChanged = selectedWoReqModalStatus !== prevStatus;
         const newWoNumber = (document.getElementById('woreq-modal-new-wo')?.value || '').trim();
+        const woNumChanged = Boolean(newWoNumber && newWoNumber !== (r.newWoNumber || ''));
         const noteText = (document.getElementById('woreq-modal-note')?.value || '').trim();
         const existingLog = Array.isArray(r.officeNotes) ? [...r.officeNotes] : [];
 
@@ -2279,10 +2294,12 @@
             updatedBy: author,
             updatedAt: now
         };
-        if (noteText || (newWoNumber && newWoNumber !== (r.newWoNumber || ''))) {
+        if (statusChanged || woNumChanged || noteText) {
             const noteLine = [
-                `[${selectedWoReqModalStatus}]`,
-                newWoNumber ? `New WO #${newWoNumber}` : '',
+                statusChanged
+                    ? `Status changed from "${prevStatus}" to "${selectedWoReqModalStatus}"`
+                    : `[${selectedWoReqModalStatus}]`,
+                woNumChanged ? `New WO #${newWoNumber}` : '',
                 noteText
             ].filter(Boolean).join(' — ');
             existingLog.push({ text: noteLine, author, timestamp: now });

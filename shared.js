@@ -307,8 +307,7 @@ function buildWoAssignmentEmailPayload(wo, site, recipients) {
         woLink,
         '',
         'Please review the materials, included equipment and associated tasking, and notify the office if you have any questions. All inspection items must be completed.'
-    ].join('
-');
+    ].join('\n');
 
     return { to, cc: '', subject, body };
 }
@@ -323,8 +322,7 @@ function buildWoReminderEmailPayload(wo, site, recipients) {
         `${techName},`,
         '',
         `Preventative Maintenance Work Order # ${wo?.woNumber || ''} at ${siteName} was marked as complete, but the reports have not been submitted as of ${formatDate(todayStr())}. Please complete the reports and submit them for review as soon as possible.`
-    ].join('
-');
+    ].join('\n');
 
     return { to, cc: DISPATCH_EMAIL, subject, body };
 }

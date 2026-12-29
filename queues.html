@@ -79,6 +79,7 @@
         ['Location', 'Equipment Location'],
         ['Area_Served', 'Area Served'],
         ['Fuel_Source', 'Fuel Source'],
+        ['Refrigerant_Type', 'Refrigerant Type'],
         ['Filters', 'Filters'],
         ['Belts', 'Belts'],
         ['Filter_Belt_Notes', 'Filter / Belt Notes'],
@@ -203,6 +204,34 @@
         renderQueuesPage();
     }
 
+    function normalizeChangeValues(rawObj) {
+        const src = rawObj && typeof rawObj === 'object' ? { ...rawObj } : {};
+        if (src.Manufacturer === undefined && src.Make !== undefined) src.Manufacturer = src.Make;
+        if (src.Model === undefined && src.Model_Number !== undefined) src.Model = src.Model_Number;
+        if (src.Serial === undefined) {
+            if (src.Serial_Number !== undefined) src.Serial = src.Serial_Number;
+            else if (src.Serial_No !== undefined) src.Serial = src.Serial_No;
+        }
+        if (src.Location === undefined && src.Equipment_Location !== undefined) src.Location = src.Equipment_Location;
+        return src;
+    }
+
+    function normalizeChangeRecord(c) {
+        if (!c || c.requestType === 'siteMap') return c;
+        const oldValues = normalizeChangeValues(c.oldValues);
+        const newValues = normalizeChangeValues(c.newValues);
+        return {
+            ...c,
+            requestType: c.requestType || 'equipment',
+            customerSite: c.customerSite || c.siteName || c.siteKey || '',
+            eqId: c.eqId || c.equipmentId || '',
+            submittedBy: c.submittedBy || c.requestedBy || 'Technician',
+            submittedAt: c.submittedAt || c.requestedAt || c.createdAt || '',
+            oldValues,
+            newValues
+        };
+    }
+
     function subscribeToQueues() {
         db.collection('deficiencies').onSnapshot((snap) => {
             deficiencies = snap.docs.map(d => ({ id: d.id, ...d.data() }))
@@ -222,7 +251,7 @@
 
         if (isAdmin()) {
             db.collection('changeQueue').onSnapshot((snap) => {
-                changeQueue = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                changeQueue = snap.docs.map(d => normalizeChangeRecord({ id: d.id, ...d.data() }))
                     .sort((a, b) => String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')));
                 renderQueuesPage();
             }, (err) => console.error(err));
@@ -976,10 +1005,11 @@
 
                         const oldV = c.oldValues || {};
                         const newV = c.newValues || {};
-                        const isPartialSync = !('Manufacturer' in oldV) && !('Manufacturer' in newV) && !('Model' in oldV) && !('Model' in newV);
+                        const isPartialSync = Boolean(c.source && c.source !== 'Report Equipment Change')
+                            || (!('Location' in oldV) && !('Location' in newV) && !('Area_Served' in oldV) && !('Area_Served' in newV));
                         const visibleFields = CHANGE_FIELDS.filter(([k]) =>
-                            (oldV[k] !== undefined && String(oldV[k]).trim() !== '') ||
-                            (newV[k] !== undefined && String(newV[k]).trim() !== '') ||
+                            (k in oldV && (isPartialSync || String(oldV[k]).trim() !== '')) ||
+                            (k in newV && (isPartialSync || String(newV[k]).trim() !== '')) ||
                             (!isPartialSync && ['Manufacturer', 'Model', 'Serial', 'Location', 'Area_Served'].includes(k))
                         );
                         const changedCount = visibleFields.filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim()).length;
@@ -1133,7 +1163,8 @@
 
         const oldV = c.oldValues || {};
         const newV = c.newValues || {};
-        const isPartial = !('Manufacturer' in oldV) && !('Manufacturer' in newV) && !('Model' in oldV) && !('Model' in newV);
+        const isPartial = Boolean(c.source && c.source !== 'Report Equipment Change')
+            || (!('Location' in oldV) && !('Location' in newV) && !('Area_Served' in oldV) && !('Area_Served' in newV));
         const fieldsToEdit = isPartial
             ? CHANGE_FIELDS.filter(([key]) => (key in oldV) || (key in newV))
             : CHANGE_FIELDS;
@@ -1242,7 +1273,7 @@
             return;
         }
 
-        const eqDocId = c.eqId || safeDocId(`${c.siteKey}__${c.equipmentTag}`);
+        const eqDocId = c.eqId || c.equipmentId || safeDocId(`${c.siteKey}__${c.equipmentTag}`);
         const newV = c.newValues || {};
         const updatePayload = {
             siteKey: c.siteKey,
@@ -1305,6 +1336,25 @@
                 updatePayload.fuelSourceOther = otherFuelParts.join(', ');
                 updatePayload.Fuel_Source = rawFuel;
             }
+        }
+
+        // Refrigerant Type (structured array + summary string)
+        if (newV.Refrigerant_Type !== undefined) {
+            const rawRef = String(newV.Refrigerant_Type || '').trim();
+            const knownRefMap = new Map(MASTER_REFRIGERANTS.map(r => [normalizeType(r), r]));
+            const parsedRefs = [];
+            const otherRefParts = [];
+            rawRef.split(/[;,]/).map(s => s.trim()).filter(Boolean).forEach(tok => {
+                const match = knownRefMap.get(normalizeType(tok));
+                if (match) {
+                    if (!parsedRefs.includes(match)) parsedRefs.push(match);
+                } else {
+                    otherRefParts.push(tok);
+                }
+            });
+            updatePayload.refrigerants = parsedRefs;
+            updatePayload.refrigerantOther = otherRefParts.join(', ');
+            updatePayload.Refrigerant_Type = rawRef;
         }
 
         // Additional Materials (structured array with Visit Types + summary string)

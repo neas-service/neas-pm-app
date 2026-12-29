@@ -1774,15 +1774,15 @@
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label class="block font-bold text-slate-700 mb-1">Manufacturer (ALL CAPS)</label>
-                        <input id="rc-make" type="text" value="${esc(formatUpperCode(eq.Manufacturer || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
+                        <input id="rc-make" type="text" value="${esc(formatUpperCode(eq.Manufacturer || eq.Make || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                     </div>
                     <div>
                         <label class="block font-bold text-slate-700 mb-1">Model # (ALL CAPS)</label>
-                        <input id="rc-model" type="text" value="${esc(formatUpperCode(eq.Model || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
+                        <input id="rc-model" type="text" value="${esc(formatUpperCode(eq.Model || eq.Model_Number || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                     </div>
                     <div>
                         <label class="block font-bold text-slate-700 mb-1">Serial # (ALL CAPS)</label>
-                        <input id="rc-serial" type="text" value="${esc(formatUpperCode(eq.Serial || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
+                        <input id="rc-serial" type="text" value="${esc(formatUpperCode(eq.Serial || eq.Serial_Number || eq.Serial_No || ''))}" oninput="this.value=this.value.toUpperCase();" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                     </div>
                     <div>
                         <label class="block font-bold text-slate-700 mb-1">Equipment Location (Title Case / ALL CAPS)</label>
@@ -1791,6 +1791,14 @@
                     <div class="sm:col-span-2">
                         <label class="block font-bold text-slate-700 mb-1">Area Served (Title Case / ALL CAPS)</label>
                         <input id="rc-area-served" type="text" value="${esc(eq.Area_Served || '')}" onblur="this.value=formatLocationCase(this.value);" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Fuel Source</label>
+                        <input id="rc-fuel" type="text" value="${esc(parseEquipmentFuelSpecs(eq).display)}" placeholder="e.g., Natural Gas, Fuel Oil, Electric" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Refrigerant Type</label>
+                        <input id="rc-refrigerant" type="text" value="${esc(eq.Refrigerant_Type || '')}" oninput="this.value=this.value.toUpperCase();" placeholder="e.g., R-410A, R-454B" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
                     </div>
                 </div>
 
@@ -1998,11 +2006,13 @@
         const b1 = cleanedBelts[0] || null;
 
         const oldValues = {
-            Manufacturer: eq.Manufacturer || '',
-            Model: eq.Model || '',
-            Serial: eq.Serial || '',
+            Manufacturer: eq.Manufacturer || eq.Make || '',
+            Model: eq.Model || eq.Model_Number || '',
+            Serial: eq.Serial || eq.Serial_Number || eq.Serial_No || '',
             Location: eq.Equipment_Location || eq.Location || '',
             Area_Served: eq.Area_Served || '',
+            Fuel_Source: parseEquipmentFuelSpecs(eq).display,
+            Refrigerant_Type: eq.Refrigerant_Type || '',
             Filters: formatRcFiltersSummary(oldFiltersList),
             Belts: formatRcBeltsSummary(oldBeltsList),
             Filter_Belt_Notes: eq.Filter_Belt_Notes || '',
@@ -2018,6 +2028,8 @@
             Serial: formatUpperCode(document.getElementById('rc-serial').value),
             Location: formatLocationCase(document.getElementById('rc-location').value),
             Area_Served: formatLocationCase(document.getElementById('rc-area-served').value),
+            Fuel_Source: String(document.getElementById('rc-fuel')?.value || '').trim(),
+            Refrigerant_Type: formatUpperCode(document.getElementById('rc-refrigerant')?.value || ''),
             Filters: formatRcFiltersSummary(cleanedFilters),
             Belts: formatRcBeltsSummary(cleanedBelts),
             Filter_Belt_Notes: document.getElementById('rc-fb-notes').value.trim(),
@@ -2040,6 +2052,7 @@
         try {
             await db.collection('changeQueue').add({
                 requestType: 'equipment',
+                source: 'Report Equipment Change',
                 status: 'Pending',
                 woId: currentWo.id,
                 woNumber: currentWo.woNumber,
@@ -2094,9 +2107,9 @@
         const contactEmail = s.Contact_Email || s.Primary_Contact_Email || s.Site_Email || s.Email || '';
         const contactPhone = s.Contact_Phone || s.Primary_Contact_Phone || s.Site_Phone || s.Phone || s.Phone_Number || '';
 
-        const make = eq.Make || eq.Manufacturer || '';
+        const make = eq.Manufacturer || eq.Make || '';
         const model = eq.Model || eq.Model_Number || '';
-        const serial = eq.Serial_Number || eq.Serial || eq.Serial_No || '';
+        const serial = eq.Serial || eq.Serial_Number || eq.Serial_No || '';
 
         return {
             date: todayStr(),
@@ -2109,8 +2122,8 @@
             contactName,
             contactEmail,
             contactPhone,
-            equipmentId: eq.id || localUnit?.equipmentId || '',
-            equipmentTag: localUnit?.equipmentTag || eq.Equipment_Tag || '',
+            equipmentId: eq.id || localUnit?.eqId || localUnit?.equipmentId || '',
+            equipmentTag: localUnit?.equipmentTag || eq.Equipment_ID || eq.Equipment_Tag || '',
             equipmentType: localUnit?.equipmentType || eq.Equipment_Type || '',
             make,
             model,
@@ -2119,60 +2132,65 @@
     }
 
     async function syncNameplateChangesToQueue(ctx, newMake, newModel, newSerial, sourceLabel) {
-        const oldMake = String(ctx.make || '').trim();
-        const oldModel = String(ctx.model || '').trim();
-        const oldSerial = String(ctx.serial || '').trim();
+        const oldMake = formatUpperCode(ctx.make || '');
+        const oldModel = formatUpperCode(ctx.model || '');
+        const oldSerial = formatUpperCode(ctx.serial || '');
 
-        const makeChanged = newMake !== oldMake;
-        const modelChanged = newModel !== oldModel;
-        const serialChanged = newSerial !== oldSerial;
+        const cleanMake = formatUpperCode(newMake || '');
+        const cleanModel = formatUpperCode(newModel || '');
+        const cleanSerial = formatUpperCode(newSerial || '');
+
+        const makeChanged = cleanMake !== oldMake;
+        const modelChanged = cleanModel !== oldModel;
+        const serialChanged = cleanSerial !== oldSerial;
 
         if (!makeChanged && !modelChanged && !serialChanged) return false;
 
         const now = new Date().toISOString();
         const oldValues = {};
         const newValues = {};
-        const changes = {};
+        const changedFields = [];
 
         if (makeChanged) {
-            oldValues.Make = oldMake;
-            newValues.Make = newMake;
-            changes.Make = { old: oldMake, new: newMake };
+            oldValues.Manufacturer = oldMake;
+            newValues.Manufacturer = cleanMake;
+            changedFields.push('Manufacturer');
         }
         if (modelChanged) {
             oldValues.Model = oldModel;
-            newValues.Model = newModel;
-            changes.Model = { old: oldModel, new: newModel };
+            newValues.Model = cleanModel;
+            changedFields.push('Model #');
         }
         if (serialChanged) {
-            oldValues.Serial_Number = oldSerial;
-            newValues.Serial_Number = newSerial;
-            changes.Serial_Number = { old: oldSerial, new: newSerial };
+            oldValues.Serial = oldSerial;
+            newValues.Serial = cleanSerial;
+            changedFields.push('Serial #');
         }
 
         await db.collection('changeQueue').add({
+            requestType: 'equipment',
             status: 'Pending',
             source: sourceLabel,
             woId: ctx.woId,
             woNumber: ctx.woNumber,
             siteKey: ctx.siteKey,
-            siteName: ctx.siteName,
-            equipmentId: ctx.equipmentId,
+            customerSite: ctx.siteName,
+            eqId: ctx.equipmentId || localUnit?.eqId || '',
             equipmentTag: ctx.equipmentTag,
             equipmentType: ctx.equipmentType,
             oldValues,
             newValues,
-            changes,
-            requestedBy: ctx.techName,
-            requestedById: ctx.techId,
-            requestedAt: now,
+            techNote: `Auto-submitted from ${sourceLabel} (${changedFields.join(', ')} updated).`,
+            submittedBy: ctx.techName,
+            submittedById: ctx.techId,
+            submittedAt: now,
             createdAt: now
         });
 
         if (currentEquipment) {
-            currentEquipment.Make = newMake;
-            currentEquipment.Model = newModel;
-            currentEquipment.Serial_Number = newSerial;
+            if (makeChanged) currentEquipment.Manufacturer = cleanMake;
+            if (modelChanged) currentEquipment.Model = cleanModel;
+            if (serialChanged) currentEquipment.Serial = cleanSerial;
         }
         return true;
     }

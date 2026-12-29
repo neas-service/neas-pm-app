@@ -232,6 +232,18 @@
         };
     }
 
+    function getApplicableChangeFields(c) {
+        const oldV = c?.oldValues || {};
+        const newV = c?.newValues || {};
+        const hasMultiFilters = ('Filters' in oldV) || ('Filters' in newV) || Array.isArray(c?.newFilters) || Array.isArray(c?.oldFilters);
+        const hasMultiBelts = ('Belts' in oldV) || ('Belts' in newV) || Array.isArray(c?.newBelts) || Array.isArray(c?.oldBelts);
+        return CHANGE_FIELDS.filter(([k]) => {
+            if (hasMultiFilters && (k === 'Filter_Size' || k === 'Filter_Qty')) return false;
+            if (hasMultiBelts && (k === 'Belt_Size' || k === 'Belt_Qty')) return false;
+            return true;
+        });
+    }
+
     function subscribeToQueues() {
         db.collection('deficiencies').onSnapshot((snap) => {
             deficiencies = snap.docs.map(d => ({ id: d.id, ...d.data() }))
@@ -1007,7 +1019,8 @@
                         const newV = c.newValues || {};
                         const isPartialSync = Boolean(c.source && c.source !== 'Report Equipment Change')
                             || (!('Location' in oldV) && !('Location' in newV) && !('Area_Served' in oldV) && !('Area_Served' in newV));
-                        const visibleFields = CHANGE_FIELDS.filter(([k]) =>
+                        const applicableFields = getApplicableChangeFields(c);
+                        const visibleFields = applicableFields.filter(([k]) =>
                             (k in oldV && (isPartialSync || String(oldV[k]).trim() !== '')) ||
                             (k in newV && (isPartialSync || String(newV[k]).trim() !== '')) ||
                             (!isPartialSync && ['Manufacturer', 'Model', 'Serial', 'Location', 'Area_Served'].includes(k))
@@ -1165,9 +1178,10 @@
         const newV = c.newValues || {};
         const isPartial = Boolean(c.source && c.source !== 'Report Equipment Change')
             || (!('Location' in oldV) && !('Location' in newV) && !('Area_Served' in oldV) && !('Area_Served' in newV));
+        const applicableFields = getApplicableChangeFields(c);
         const fieldsToEdit = isPartial
-            ? CHANGE_FIELDS.filter(([key]) => (key in oldV) || (key in newV))
-            : CHANGE_FIELDS;
+            ? applicableFields.filter(([key]) => (key in oldV) || (key in newV))
+            : applicableFields;
 
         const body = `
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -1381,17 +1395,25 @@
 
         if (Array.isArray(c.newFilters)) {
             updatePayload.filters = c.newFilters;
-            if (c.newFilters[1]) {
-                updatePayload.Filter_2_Size_Type = formatFilterLabel(c.newFilters[1]);
-                updatePayload.Filter_2_Qty = c.newFilters[1].qty || '';
-            }
+            const f1 = c.newFilters[0] || null;
+            const f2 = c.newFilters[1] || null;
+            updatePayload.Filter_1_Size_Type = f1 ? formatFilterLabel(f1) : '';
+            updatePayload.Filter_1_Qty = f1?.qty || '';
+            updatePayload.Filter_Size = updatePayload.Filter_1_Size_Type;
+            updatePayload.Filter_Qty = updatePayload.Filter_1_Qty;
+            updatePayload.Filter_2_Size_Type = f2 ? formatFilterLabel(f2) : '';
+            updatePayload.Filter_2_Qty = f2?.qty || '';
         }
         if (Array.isArray(c.newBelts)) {
             updatePayload.belts = c.newBelts;
-            if (c.newBelts[1]) {
-                updatePayload.Belt_2_Size = c.newBelts[1].size || '';
-                updatePayload.Belt_2_Qty = c.newBelts[1].qty || '';
-            }
+            const b1 = c.newBelts[0] || null;
+            const b2 = c.newBelts[1] || null;
+            updatePayload.Belt_1_Size = b1?.size || '';
+            updatePayload.Belt_1_Qty = b1?.qty || '';
+            updatePayload.Belt_Size = updatePayload.Belt_1_Size;
+            updatePayload.Belt_Qty = updatePayload.Belt_1_Qty;
+            updatePayload.Belt_2_Size = b2?.size || '';
+            updatePayload.Belt_2_Qty = b2?.qty || '';
         }
         if (c.dataPlatePhoto) {
             updatePayload.dataPlatePhoto = c.dataPlatePhoto;
@@ -1451,7 +1473,7 @@
             } else {
                 const oldV = c.oldValues || {};
                 const newV = c.newValues || {};
-                const diffs = CHANGE_FIELDS
+                const diffs = getApplicableChangeFields(c)
                     .filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim())
                     .map(([k, lbl]) => `${lbl}: "${oldV[k] || 'blank'}" -> "${newV[k] || 'blank'}"`)
                     .join(' | ');
@@ -1543,7 +1565,7 @@
 
                             const oldV = c.oldValues || {};
                             const newV = c.newValues || {};
-                            const diffs = CHANGE_FIELDS.filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim());
+                            const diffs = getApplicableChangeFields(c).filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim());
                             return `
                                 <tr class="avoid-break align-top">
                                     <td class="p-2 border border-slate-300 whitespace-nowrap">

@@ -2211,6 +2211,7 @@
 
         const refList = getManufacturerReferenceList();
         const unknowns = pendingEqSaveContext.unknownMfgs;
+        const isSingleUnknown = unknowns.length === 1;
 
         valWrap.innerHTML = `
             <div class="p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-1.5">
@@ -2219,7 +2220,7 @@
                     <span>Verify New Manufacturer Name${unknowns.length > 1 ? 's' : ''}</span>
                 </div>
                 <p class="text-amber-900">
-                    The manufacturer name${unknowns.length > 1 ? 's' : ''} below ${unknowns.length > 1 ? 'are' : 'is'} not on your reference list. Replace with an existing manufacturer to keep data clean, or add it as a new manufacturer.
+                    The manufacturer name${unknowns.length > 1 ? 's' : ''} below ${unknowns.length > 1 ? 'are' : 'is'} not on your reference list. Replace with an existing manufacturer to keep data clean, or ${isSingleUnknown ? 'click the green button to add it and save immediately.' : 'add it as a new manufacturer.'}
                 </p>
             </div>
 
@@ -2265,10 +2266,17 @@
                                     </select>
                                 </div>
                                 <div class="pt-4 sm:pt-4 flex justify-end">
-                                    <button type="button" onclick="setMfgDecision('${esc(mfg)}', 'add', '${esc(mfg)}')"
-                                        class="w-full sm:w-auto px-3.5 py-2 rounded-xl border font-bold text-xs transition ${dec.action === 'add' ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm' : 'bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-50'}">
-                                        <i class="fa-solid fa-plus mr-1"></i>Add "${esc(mfg)}" as New
-                                    </button>
+                                    ${isSingleUnknown ? `
+                                        <button type="button" onclick="addNewMfgAndSaveNow('${esc(mfg)}')"
+                                            class="w-full sm:w-auto px-3.5 py-2 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm transition">
+                                            <i class="fa-solid fa-plus mr-1"></i>Add "${esc(mfg)}" &amp; Save
+                                        </button>
+                                    ` : `
+                                        <button type="button" onclick="setMfgDecision('${esc(mfg)}', 'add', '${esc(mfg)}')"
+                                            class="w-full sm:w-auto px-3.5 py-2 rounded-xl border font-bold text-xs transition ${dec.action === 'add' ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm' : 'bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-50'}">
+                                            <i class="fa-solid ${dec.action === 'add' ? 'fa-check' : 'fa-plus'} mr-1"></i>${dec.action === 'add' ? `Selected: Add "${esc(mfg)}"` : `Add "${esc(mfg)}" as New`}
+                                        </button>
+                                    `}
                                 </div>
                             </div>
                         </div>
@@ -2276,6 +2284,11 @@
                 }).join('')}
             </div>
         `;
+    }
+
+    async function addNewMfgAndSaveNow(origMfg) {
+        pendingMfgDecisions[origMfg] = { action: 'add', replacement: origMfg };
+        await confirmMfgValidationAndSave();
     }
 
     function setMfgDecision(origMfg, action, replacement) {

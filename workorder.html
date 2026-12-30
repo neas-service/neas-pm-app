@@ -40,6 +40,7 @@
     let checkedEqIds = new Set();
     let users = [];
     let allWorkOrders = [];
+    let markedViewedWoId = '';
 
     initPage({
         activePage: 'workorders',
@@ -270,6 +271,142 @@
         }
     }
 
+    function markWorkOrderViewedIfAssigned(wo) {
+        if (!wo || !wo.id) return;
+        const myId = window.currentUserProfile?.id || '';
+        if (!myId) return;
+        const assigned = Array.isArray(wo.assignedTechIds) ? wo.assignedTechIds : [];
+        if (!assigned.includes(myId)) return;
+        const viewed = Array.isArray(wo.viewedByTechIds) ? wo.viewedByTechIds : [];
+        if (viewed.includes(myId) || markedViewedWoId === wo.id) return;
+
+        markedViewedWoId = wo.id;
+        db.collection('workOrders').doc(wo.id).update({
+            viewedByTechIds: firebase.firestore.FieldValue.arrayUnion(myId)
+        }).catch(err => console.error('Failed to mark WO viewed:', err));
+    }
+
+    async function emailCurrentWoTechs(type = 'assignment') {
+        if (!currentWo) return;
+        await sendWorkOrderTechEmail(currentWo, currentSite, users, type);
+    }
+
+    function renderTechNotificationPanel() {
+        if (!isAdmin() || !currentWo) return '';
+        const assignedIds = Array.from(new Set(currentWo.assignedTechIds || []));
+        const viewedIds = Array.isArray(currentWo.viewedByTechIds) ? currentWo.viewedByTechIds : [];
+        const log = Array.isArray(currentWo.emailLog)
+            ? [...currentWo.emailLog].sort((a, b) => String(b.sentAt || '').localeCompare(String(a.sentAt || '')))
+            : [];
+        const sentAt = getWorkOrderSentTimestamp(currentWo);
+        const reminderCount = log.filter(e => e.type === 'reminder').length;
+        const canSend = currentWo.status !== 'Approved & Closed' && assignedIds.length > 0;
+
+        const techStatusBadges = assignedIds.map(id => {
+            const u = users.find(x => x.id === id);
+            const name = u?.name || 'Technician';
+            const hasEmail = Boolean(String(u?.email || '').trim());
+            const opened = viewedIds.includes(id);
+            return `
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${opened ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-red-50 border-red-200 text-red-900'}"
+                    title="${hasEmail ? esc(u.email) : 'No email address saved in Team & Roles'}">
+                    <i class="fa-solid ${opened ? 'fa-eye text-emerald-600' : 'fa-circle-dot text-red-600'} text-[10px]"></i>
+                    <span>${esc(name)}</span>
+                    <span class="text-[10px] font-extrabold uppercase ${opened ? 'text-emerald-700' : 'text-red-700'}">${opened ? 'Opened' : 'NEW'}</span>
+                    ${!hasEmail ? '<i class="fa-solid fa-triangle-exclamation text-amber-500 ml-0.5" title="Missing email address"></i>' : ''}
+                </span>
+            `;
+        }).join('');
+
+        return `
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4 text-xs">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div class="space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h3 class="text-sm font-extrabold text-slate-900">
+                                <i class="fa-solid fa-envelope-open-text text-blue-600 mr-1.5"></i>Technician Notifications &amp; Email Log
+                            </h3>
+                            ${sentAt ? `
+                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-sky-100 text-sky-800" title="First sent ${esc(formatEmailLogDateTime(sentAt))}">
+                                    <i class="fa-solid fa-clock mr-1"></i>Sent ${esc(formatTimeSince(sentAt))}
+                                </span>
+                            ` : `
+                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500">Not Emailed Yet</span>
+                            `}
+                            ${reminderCount > 0 ? `
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900">
+                                    ${reminderCount} Reminder${reminderCount === 1 ? '' : 's'} Sent
+                                </span>
+                            ` : ''}
+                        </div>
+                        <p class="text-[11px] text-slate-500">Track when this Work Order was emailed to assigned technicians, whether they have opened it, and send follow-up reminders.</p>
+                    </div>
+
+                    ${canSend ? `
+                        <div class="flex flex-wrap items-center gap-2 shrink-0">
+                            <button type="button" onclick="emailCurrentWoTechs('assignment')" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-xs">
+                                <i class="fa-solid fa-envelope mr-1.5"></i>Email Assigned Techs
+                            </button>
+                            <button type="button" onclick="emailCurrentWoTechs('reminder')" class="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 font-extrabold shadow-xs">
+                                <i class="fa-solid fa-bell mr-1.5"></i>Send Reminder
+                            </button>
+                        </div>
+                    ` : ''}
+                </div>
+
+                ${assignedIds.length > 0 ? `
+                    <div class="flex flex-wrap items-center gap-2 pt-1">
+                        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">Tech Status:</span>
+                        ${techStatusBadges}
+                    </div>
+                ` : ''}
+
+                ${log.length === 0 ? `
+                    <div class="p-3.5 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-slate-500 text-center">
+                        No emails have been sent for this Work Order yet. Click <strong>Email Assigned Techs</strong> above to notify the assigned technician(s).
+                    </div>
+                ` : `
+                    <div class="rounded-xl border border-slate-200 overflow-x-auto">
+                        <table class="w-full text-left">
+                            <thead class="bg-slate-50 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500">
+                                <tr>
+                                    <th class="px-3.5 py-2">Type</th>
+                                    <th class="px-3.5 py-2">Emailed To</th>
+                                    <th class="px-3.5 py-2">Sent By</th>
+                                    <th class="px-3.5 py-2 text-right">Date &amp; Time</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100">
+                                ${log.map(entry => {
+                                    const isRem = entry.type === 'reminder';
+                                    const recips = (entry.recipients || []).map(r => `${r.name}${r.email ? ` (${r.email})` : ''}`).join(', ') || '—';
+                                    return `
+                                        <tr>
+                                            <td class="px-3.5 py-2 whitespace-nowrap">
+                                                <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${isRem ? 'bg-amber-100 text-amber-900' : 'bg-blue-100 text-blue-800'}">
+                                                    <i class="fa-solid ${isRem ? 'fa-bell' : 'fa-envelope'} mr-1"></i>${isRem ? 'Reminder' : 'New Assignment'}
+                                                </span>
+                                            </td>
+                                            <td class="px-3.5 py-2 text-slate-800">
+                                                <div class="font-semibold">${esc(recips)}</div>
+                                                ${entry.cc ? `<div class="text-[10px] text-slate-500">CC: ${esc(entry.cc)}</div>` : ''}
+                                            </td>
+                                            <td class="px-3.5 py-2 text-slate-600 whitespace-nowrap">${esc(entry.sentBy || 'Office Admin')}</td>
+                                            <td class="px-3.5 py-2 text-right whitespace-nowrap">
+                                                <div class="font-bold text-slate-800">${esc(formatEmailLogDateTime(entry.sentAt))}</div>
+                                                <div class="text-[10px] text-slate-400">${esc(formatTimeSince(entry.sentAt))}</div>
+                                            </td>
+                                        </tr>
+                                    `;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                `}
+            </div>
+        `;
+    }
+
     function bootWorkOrderPage() {
         db.collection('users').onSnapshot((snap) => {
             users = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -290,6 +427,7 @@
                 return;
             }
             currentWo = { id: doc.id, ...doc.data() };
+            markWorkOrderViewedIfAssigned(currentWo);
             syncSiteMapsSubscription(currentWo.siteKey);
             syncInclusionsSubscription(currentWo.siteKey);
 
@@ -842,6 +980,8 @@
                     </div>
                 </div>
             </div>
+
+            ${renderTechNotificationPanel()}
 
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
                 <div>

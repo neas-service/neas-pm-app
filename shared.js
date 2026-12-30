@@ -206,12 +206,217 @@ function buildWoRequestEmailPayload(r, fallbackCc = '') {
     return { to: DISPATCH_EMAIL, cc, subject, body };
 }
 
+const FULL_MONTH_NAMES = {
+    jan: 'January', feb: 'February', mar: 'March', apr: 'April',
+    may: 'May', jun: 'June', jul: 'July', aug: 'August',
+    sep: 'September', oct: 'October', nov: 'November', dec: 'December'
+};
+
+function getFullMonthName(monthOrDate) {
+    if (!monthOrDate) return '';
+    const raw = String(monthOrDate).trim();
+    const abbr = raw.slice(0, 3).toLowerCase();
+    if (FULL_MONTH_NAMES[abbr]) return FULL_MONTH_NAMES[abbr];
+    const m = raw.match(/^\d{4}-(\d{2})-\d{2}/);
+    if (m) {
+        const idx = Number(m[1]) - 1;
+        if (idx >= 0 && idx < 12) {
+            return FULL_MONTH_NAMES[MASTER_VISIT_MONTHS[idx].toLowerCase()] || raw;
+        }
+    }
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) {
+        return d.toLocaleDateString('en-US', { month: 'long' });
+    }
+    return raw;
+}
+
+function formatTimeSince(isoString) {
+    if (!isoString) return '';
+    const ts = new Date(isoString).getTime();
+    if (Number.isNaN(ts)) return '';
+    const diffMs = Math.max(0, Date.now() - ts);
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 1) return 'Just now';
+    if (mins < 60) return `${mins}m ago`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) {
+        const remMins = mins % 60;
+        return hours < 6 && remMins > 0 ? `${hours}h ${remMins}m ago` : `${hours}h ago`;
+    }
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    if (days < 7 && remHours > 0) return `${days}d ${remHours}h ago`;
+    return `${days}d ago`;
+}
+
+function formatEmailLogDateTime(val) {
+    if (!val) return '—';
+    const d = new Date(val);
+    if (Number.isNaN(d.getTime())) return String(val);
+    return d.toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit'
+    });
+}
+
+function getWorkOrderSentTimestamp(wo) {
+    if (!wo) return '';
+    if (wo.sentToTechAt) return wo.sentToTechAt;
+    const log = Array.isArray(wo.emailLog) ? wo.emailLog : [];
+    const firstAssign = log.find(e => e && e.type === 'assignment' && e.sentAt);
+    if (firstAssign) return firstAssign.sentAt;
+    const anyEntry = log.find(e => e && e.sentAt);
+    return anyEntry ? anyEntry.sentAt : '';
+}
+
+function formatRecipientNamesList(recipients) {
+    const names = (recipients || []).map(r => String(r?.name || '').trim()).filter(Boolean);
+    if (names.length === 0) return 'Technician';
+    if (names.length === 1) return names[0];
+    if (names.length === 2) return `${names[0]} & ${names[1]}`;
+    return `${names.slice(0, -1).join(', ')} & ${names[names.length - 1]}`;
+}
+
+function buildWoSiteDisplayName(wo, site) {
+    if (site) {
+        const cust = String(site.Customer_Name || '').trim();
+        const sName = String(site.Site_Name || '').trim();
+        if (cust && sName && cust.toLowerCase() !== sName.toLowerCase()) return `${cust} — ${sName}`;
+        return sName || cust || wo?.siteKey || '';
+    }
+    return wo?.siteKey || '';
+}
+
+function buildWoAssignmentEmailPayload(wo, site, recipients) {
+    const techName = formatRecipientNamesList(recipients);
+    const siteName = buildWoSiteDisplayName(wo, site);
+    const monthName = getFullMonthName(wo?.visitMonth || wo?.scheduledDate) || 'Scheduled';
+    const woLink = new URL(`workorder.html?id=${encodeURIComponent(wo?.id || '')}`, window.location.href).href;
+    const to = (recipients || []).map(r => String(r?.email || '').trim()).filter(Boolean).join(',');
+
+    const subject = 'New PM Work Order Reports Assigned';
+    const body = [
+        `${techName},`,
+        '',
+        `Preventative Maintenance work order # ${wo?.woNumber || ''} at ${siteName} for the ${monthName} inspection has been assigned to you on ${formatDate(wo?.scheduledDate)}.`,
+        '',
+        woLink,
+        '',
+        'Please review the materials, included equipment and associated tasking, and notify the office if you have any questions. All inspection items must be completed.'
+    ].join('\n');
+
+    return { to, cc: '', subject, body };
+}
+
+function buildWoReminderEmailPayload(wo, site, recipients) {
+    const techName = formatRecipientNamesList(recipients);
+    const siteName = buildWoSiteDisplayName(wo, site);
+    const to = (recipients || []).map(r => String(r?.email || '').trim()).filter(Boolean).join(',');
+
+    const subject = 'REMINDER - Complete Work Order Reports';
+    const body = [
+        `${techName},`,
+        '',
+        `Preventative Maintenance Work Order # ${wo?.woNumber || ''} at ${siteName} was marked as complete, but the reports have not been submitted as of ${formatDate(todayStr())}. Please complete the reports and submit them for review as soon as possible.`
+    ].join('\n');
+
+    return { to, cc: DISPATCH_EMAIL, subject, body };
+}
+
+async function sendWorkOrderTechEmail(wo, site, usersList, type = 'assignment') {
+    if (!wo || !wo.id) return false;
+    const assignedIds = Array.from(new Set(wo.assignedTechIds || []));
+    if (assignedIds.length === 0) {
+        showToast('No technicians are assigned to this Work Order.', 'warning');
+        return false;
+    }
+
+    const assignedUsers = assignedIds
+        .map(id => (usersList || []).find(u => u.id === id))
+        .filter(Boolean);
+
+    const withEmail = assignedUsers.filter(u => String(u.email || '').trim());
+    const missingEmail = assignedUsers.filter(u => !String(u.email || '').trim());
+
+    if (withEmail.length === 0) {
+        showToast('No email address on file for assigned technician(s). Add emails under Admin → Team & Roles.', 'error', 4500);
+        return false;
+    }
+
+    const payload = type === 'reminder'
+        ? buildWoReminderEmailPayload(wo, site, withEmail)
+        : buildWoAssignmentEmailPayload(wo, site, withEmail);
+
+    openDispatchEmail(payload);
+
+    const now = new Date().toISOString();
+    const logEntry = {
+        type,
+        recipients: withEmail.map(u => ({
+            id: u.id,
+            name: u.name || 'Technician',
+            email: String(u.email || '').trim()
+        })),
+        cc: payload.cc || '',
+        sentBy: window.currentUserProfile?.name || 'Office Admin',
+        sentAt: now
+    };
+
+    const existingLog = Array.isArray(wo.emailLog) ? [...wo.emailLog] : [];
+    existingLog.push(logEntry);
+
+    const updateData = {
+        emailLog: existingLog,
+        lastEmailedAt: now,
+        updatedAt: now
+    };
+    if (type === 'assignment') {
+        if (!wo.sentToTechAt) updateData.sentToTechAt = now;
+        updateData.lastAssignedEmailAt = now;
+    } else {
+        updateData.lastReminderEmailAt = now;
+    }
+
+    try {
+        await db.collection('workOrders').doc(wo.id).update(updateData);
+        const skippedMsg = missingEmail.length > 0
+            ? ` (Skipped ${missingEmail.map(u => u.name).join(', ')} — no email on file)`
+            : '';
+        showToast(
+            `${type === 'reminder' ? 'Reminder' : 'Assignment'} email opened for ${formatRecipientNamesList(withEmail)}.${skippedMsg}`,
+            missingEmail.length > 0 ? 'warning' : 'success',
+            4500
+        );
+        return true;
+    } catch (err) {
+        console.error(err);
+        showToast(err.message || 'Email opened, but failed to save email log.', 'error');
+        return false;
+    }
+}
+
 function openDispatchEmail({ to = DISPATCH_EMAIL, cc = '', subject = '', body = '' }) {
     const params = [];
-    if (String(cc || '').trim()) params.push(`cc=${encodeURIComponent(String(cc).trim())}`);
+    if (String(cc || '').trim()) {
+        const ccList = String(cc)
+            .split(',')
+            .map(addr => encodeURIComponent(addr.trim()))
+            .filter(Boolean)
+            .join(',');
+        if (ccList) params.push(`cc=${ccList}`);
+    }
     if (subject) params.push(`subject=${encodeURIComponent(subject)}`);
     if (body) params.push(`body=${encodeURIComponent(body)}`);
-    const href = `mailto:${encodeURIComponent(to || DISPATCH_EMAIL)}${params.length ? '?' + params.join('&') : ''}`;
+    const toList = String(to || DISPATCH_EMAIL)
+        .split(',')
+        .map(addr => encodeURIComponent(addr.trim()))
+        .filter(Boolean)
+        .join(',');
+    const href = `mailto:${toList}${params.length ? '?' + params.join('&') : ''}`;
     window.location.href = href;
 }
 

@@ -79,6 +79,7 @@
         ['Location', 'Equipment Location'],
         ['Area_Served', 'Area Served'],
         ['Fuel_Source', 'Fuel Source'],
+        ['Refrigerant_Type', 'Refrigerant Type'],
         ['Filters', 'Filters'],
         ['Belts', 'Belts'],
         ['Filter_Belt_Notes', 'Filter / Belt Notes'],
@@ -203,6 +204,46 @@
         renderQueuesPage();
     }
 
+    function normalizeChangeValues(rawObj) {
+        const src = rawObj && typeof rawObj === 'object' ? { ...rawObj } : {};
+        if (src.Manufacturer === undefined && src.Make !== undefined) src.Manufacturer = src.Make;
+        if (src.Model === undefined && src.Model_Number !== undefined) src.Model = src.Model_Number;
+        if (src.Serial === undefined) {
+            if (src.Serial_Number !== undefined) src.Serial = src.Serial_Number;
+            else if (src.Serial_No !== undefined) src.Serial = src.Serial_No;
+        }
+        if (src.Location === undefined && src.Equipment_Location !== undefined) src.Location = src.Equipment_Location;
+        return src;
+    }
+
+    function normalizeChangeRecord(c) {
+        if (!c || c.requestType === 'siteMap') return c;
+        const oldValues = normalizeChangeValues(c.oldValues);
+        const newValues = normalizeChangeValues(c.newValues);
+        return {
+            ...c,
+            requestType: c.requestType || 'equipment',
+            customerSite: c.customerSite || c.siteName || c.siteKey || '',
+            eqId: c.eqId || c.equipmentId || '',
+            submittedBy: c.submittedBy || c.requestedBy || 'Technician',
+            submittedAt: c.submittedAt || c.requestedAt || c.createdAt || '',
+            oldValues,
+            newValues
+        };
+    }
+
+    function getApplicableChangeFields(c) {
+        const oldV = c?.oldValues || {};
+        const newV = c?.newValues || {};
+        const hasMultiFilters = ('Filters' in oldV) || ('Filters' in newV) || Array.isArray(c?.newFilters) || Array.isArray(c?.oldFilters);
+        const hasMultiBelts = ('Belts' in oldV) || ('Belts' in newV) || Array.isArray(c?.newBelts) || Array.isArray(c?.oldBelts);
+        return CHANGE_FIELDS.filter(([k]) => {
+            if (hasMultiFilters && (k === 'Filter_Size' || k === 'Filter_Qty')) return false;
+            if (hasMultiBelts && (k === 'Belt_Size' || k === 'Belt_Qty')) return false;
+            return true;
+        });
+    }
+
     function subscribeToQueues() {
         db.collection('deficiencies').onSnapshot((snap) => {
             deficiencies = snap.docs.map(d => ({ id: d.id, ...d.data() }))
@@ -222,7 +263,7 @@
 
         if (isAdmin()) {
             db.collection('changeQueue').onSnapshot((snap) => {
-                changeQueue = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                changeQueue = snap.docs.map(d => normalizeChangeRecord({ id: d.id, ...d.data() }))
                     .sort((a, b) => String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')));
                 renderQueuesPage();
             }, (err) => console.error(err));
@@ -613,6 +654,8 @@
 
         const now = new Date().toISOString();
         const author = window.currentUserProfile?.name || 'Office Admin';
+        const prevStatus = d.status || 'Open';
+        const statusChanged = selectedModalStatus !== prevStatus;
         const noteText = (document.getElementById('def-modal-note')?.value || '').trim();
         const existingLog = getDeficiencyNotesList(d);
 
@@ -622,9 +665,13 @@
             updatedAt: now
         };
 
-        if (noteText) {
+        if (statusChanged || noteText) {
+            const baseText = statusChanged
+                ? `Status changed from "${prevStatus}" to "${selectedModalStatus}"`
+                : `[${selectedModalStatus}]`;
+            const logText = noteText ? `${baseText} — ${noteText}` : baseText;
             existingLog.push({
-                text: `[${selectedModalStatus}] ${noteText}`,
+                text: logText,
                 author,
                 timestamp: now
             });
@@ -976,10 +1023,12 @@
 
                         const oldV = c.oldValues || {};
                         const newV = c.newValues || {};
-                        const isPartialSync = !('Manufacturer' in oldV) && !('Manufacturer' in newV) && !('Model' in oldV) && !('Model' in newV);
-                        const visibleFields = CHANGE_FIELDS.filter(([k]) =>
-                            (oldV[k] !== undefined && String(oldV[k]).trim() !== '') ||
-                            (newV[k] !== undefined && String(newV[k]).trim() !== '') ||
+                        const isPartialSync = Boolean(c.source && c.source !== 'Report Equipment Change')
+                            || (!('Location' in oldV) && !('Location' in newV) && !('Area_Served' in oldV) && !('Area_Served' in newV));
+                        const applicableFields = getApplicableChangeFields(c);
+                        const visibleFields = applicableFields.filter(([k]) =>
+                            (k in oldV && (isPartialSync || String(oldV[k]).trim() !== '')) ||
+                            (k in newV && (isPartialSync || String(newV[k]).trim() !== '')) ||
                             (!isPartialSync && ['Manufacturer', 'Model', 'Serial', 'Location', 'Area_Served'].includes(k))
                         );
                         const changedCount = visibleFields.filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim()).length;
@@ -1133,10 +1182,12 @@
 
         const oldV = c.oldValues || {};
         const newV = c.newValues || {};
-        const isPartial = !('Manufacturer' in oldV) && !('Manufacturer' in newV) && !('Model' in oldV) && !('Model' in newV);
+        const isPartial = Boolean(c.source && c.source !== 'Report Equipment Change')
+            || (!('Location' in oldV) && !('Location' in newV) && !('Area_Served' in oldV) && !('Area_Served' in newV));
+        const applicableFields = getApplicableChangeFields(c);
         const fieldsToEdit = isPartial
-            ? CHANGE_FIELDS.filter(([key]) => (key in oldV) || (key in newV))
-            : CHANGE_FIELDS;
+            ? applicableFields.filter(([key]) => (key in oldV) || (key in newV))
+            : applicableFields;
 
         const body = `
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -1242,7 +1293,7 @@
             return;
         }
 
-        const eqDocId = c.eqId || safeDocId(`${c.siteKey}__${c.equipmentTag}`);
+        const eqDocId = c.eqId || c.equipmentId || safeDocId(`${c.siteKey}__${c.equipmentTag}`);
         const newV = c.newValues || {};
         const updatePayload = {
             siteKey: c.siteKey,
@@ -1307,6 +1358,25 @@
             }
         }
 
+        // Refrigerant Type (structured array + summary string)
+        if (newV.Refrigerant_Type !== undefined) {
+            const rawRef = String(newV.Refrigerant_Type || '').trim();
+            const knownRefMap = new Map(MASTER_REFRIGERANTS.map(r => [normalizeType(r), r]));
+            const parsedRefs = [];
+            const otherRefParts = [];
+            rawRef.split(/[;,]/).map(s => s.trim()).filter(Boolean).forEach(tok => {
+                const match = knownRefMap.get(normalizeType(tok));
+                if (match) {
+                    if (!parsedRefs.includes(match)) parsedRefs.push(match);
+                } else {
+                    otherRefParts.push(tok);
+                }
+            });
+            updatePayload.refrigerants = parsedRefs;
+            updatePayload.refrigerantOther = otherRefParts.join(', ');
+            updatePayload.Refrigerant_Type = rawRef;
+        }
+
         // Additional Materials (structured array with Visit Types + summary string)
         if (newV.Additional_Materials_Required !== undefined || Array.isArray(c.newAdditionalMaterials)) {
             if (Array.isArray(c.newAdditionalMaterials)) {
@@ -1331,17 +1401,25 @@
 
         if (Array.isArray(c.newFilters)) {
             updatePayload.filters = c.newFilters;
-            if (c.newFilters[1]) {
-                updatePayload.Filter_2_Size_Type = formatFilterLabel(c.newFilters[1]);
-                updatePayload.Filter_2_Qty = c.newFilters[1].qty || '';
-            }
+            const f1 = c.newFilters[0] || null;
+            const f2 = c.newFilters[1] || null;
+            updatePayload.Filter_1_Size_Type = f1 ? formatFilterLabel(f1) : '';
+            updatePayload.Filter_1_Qty = f1?.qty || '';
+            updatePayload.Filter_Size = updatePayload.Filter_1_Size_Type;
+            updatePayload.Filter_Qty = updatePayload.Filter_1_Qty;
+            updatePayload.Filter_2_Size_Type = f2 ? formatFilterLabel(f2) : '';
+            updatePayload.Filter_2_Qty = f2?.qty || '';
         }
         if (Array.isArray(c.newBelts)) {
             updatePayload.belts = c.newBelts;
-            if (c.newBelts[1]) {
-                updatePayload.Belt_2_Size = c.newBelts[1].size || '';
-                updatePayload.Belt_2_Qty = c.newBelts[1].qty || '';
-            }
+            const b1 = c.newBelts[0] || null;
+            const b2 = c.newBelts[1] || null;
+            updatePayload.Belt_1_Size = b1?.size || '';
+            updatePayload.Belt_1_Qty = b1?.qty || '';
+            updatePayload.Belt_Size = updatePayload.Belt_1_Size;
+            updatePayload.Belt_Qty = updatePayload.Belt_1_Qty;
+            updatePayload.Belt_2_Size = b2?.size || '';
+            updatePayload.Belt_2_Qty = b2?.qty || '';
         }
         if (c.dataPlatePhoto) {
             updatePayload.dataPlatePhoto = c.dataPlatePhoto;
@@ -1401,7 +1479,7 @@
             } else {
                 const oldV = c.oldValues || {};
                 const newV = c.newValues || {};
-                const diffs = CHANGE_FIELDS
+                const diffs = getApplicableChangeFields(c)
                     .filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim())
                     .map(([k, lbl]) => `${lbl}: "${oldV[k] || 'blank'}" -> "${newV[k] || 'blank'}"`)
                     .join(' | ');
@@ -1493,7 +1571,7 @@
 
                             const oldV = c.oldValues || {};
                             const newV = c.newValues || {};
-                            const diffs = CHANGE_FIELDS.filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim());
+                            const diffs = getApplicableChangeFields(c).filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim());
                             return `
                                 <tr class="avoid-break align-top">
                                     <td class="p-2 border border-slate-300 whitespace-nowrap">
@@ -1887,6 +1965,8 @@
         if (!pr) return;
         const now = new Date().toISOString();
         const author = window.currentUserProfile?.name || 'Office Admin';
+        const prevStatus = pr.status || 'Pending';
+        const statusChanged = selectedPartsModalStatus !== prevStatus;
         const noteText = (document.getElementById('parts-modal-note')?.value || '').trim();
         const existingLog = Array.isArray(pr.officeNotes) ? [...pr.officeNotes] : [];
 
@@ -1895,8 +1975,12 @@
             updatedBy: author,
             updatedAt: now
         };
-        if (noteText) {
-            existingLog.push({ text: `[${selectedPartsModalStatus}] ${noteText}`, author, timestamp: now });
+        if (statusChanged || noteText) {
+            const baseText = statusChanged
+                ? `Status changed from "${prevStatus}" to "${selectedPartsModalStatus}"`
+                : `[${selectedPartsModalStatus}]`;
+            const logText = noteText ? `${baseText} — ${noteText}` : baseText;
+            existingLog.push({ text: logText, author, timestamp: now });
             payload.officeNotes = existingLog;
         }
 
@@ -2197,7 +2281,10 @@
         if (!r) return;
         const now = new Date().toISOString();
         const author = window.currentUserProfile?.name || 'Office Admin';
+        const prevStatus = r.status || 'Pending';
+        const statusChanged = selectedWoReqModalStatus !== prevStatus;
         const newWoNumber = (document.getElementById('woreq-modal-new-wo')?.value || '').trim();
+        const woNumChanged = Boolean(newWoNumber && newWoNumber !== (r.newWoNumber || ''));
         const noteText = (document.getElementById('woreq-modal-note')?.value || '').trim();
         const existingLog = Array.isArray(r.officeNotes) ? [...r.officeNotes] : [];
 
@@ -2207,10 +2294,12 @@
             updatedBy: author,
             updatedAt: now
         };
-        if (noteText || (newWoNumber && newWoNumber !== (r.newWoNumber || ''))) {
+        if (statusChanged || woNumChanged || noteText) {
             const noteLine = [
-                `[${selectedWoReqModalStatus}]`,
-                newWoNumber ? `New WO #${newWoNumber}` : '',
+                statusChanged
+                    ? `Status changed from "${prevStatus}" to "${selectedWoReqModalStatus}"`
+                    : `[${selectedWoReqModalStatus}]`,
+                woNumChanged ? `New WO #${newWoNumber}` : '',
                 noteText
             ].filter(Boolean).join(' — ');
             existingLog.push({ text: noteLine, author, timestamp: now });

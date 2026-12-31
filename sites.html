@@ -671,6 +671,9 @@
                                                     <button onclick="toggleEquipmentStatus('${esc(eq.id)}')" class="px-3 py-1.5 rounded-xl border ${isDecomm ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50' : 'border-amber-200 text-amber-700 hover:bg-amber-50'} font-bold">
                                                         ${isDecomm ? 'Reactivate' : 'Decommission'}
                                                     </button>
+                                                    <button onclick="confirmDeleteEquipment('${esc(eq.id)}')" title="Permanently Delete Unit" class="px-2.5 py-1.5 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 font-bold">
+                                                        <i class="fa-solid fa-trash-can"></i>
+                                                    </button>
                                                 </div>
                                             </div>
                                         `;
@@ -1111,27 +1114,225 @@
         }
     }
 
+    function verifyAdminPinInput(pinInputId, errElId) {
+        const pinInput = document.getElementById(pinInputId);
+        const errEl = document.getElementById(errElId);
+        const enteredPin = String(pinInput?.value || '').trim();
+        const myPin = String(window.currentUserProfile?.pin || '').trim();
+
+        if (!enteredPin) {
+            if (errEl) {
+                errEl.textContent = 'Please enter your PIN to confirm deletion.';
+                errEl.classList.remove('hidden');
+            }
+            if (pinInput) pinInput.focus();
+            return false;
+        }
+        if (!myPin || enteredPin !== myPin) {
+            if (errEl) {
+                errEl.textContent = 'Incorrect PIN. Deletion cancelled.';
+                errEl.classList.remove('hidden');
+            }
+            if (pinInput) {
+                pinInput.value = '';
+                pinInput.focus();
+            }
+            return false;
+        }
+        if (errEl) errEl.classList.add('hidden');
+        return true;
+    }
+
     function confirmDeleteSite(siteId) {
         const s = sites.find(x => x.id === siteId);
         if (!s) return;
-        const unitCount = equipment.filter(e => e.siteKey === getSiteKey(s)).length;
-        openModal(
-            'Delete Site?',
-            `<p class="text-xs text-slate-700">Delete <strong>${esc(s.Customer_Name)} — ${esc(s.Site_Name)}</strong>?</p>
-             ${unitCount > 0 ? `<p class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3 mt-3">This site currently has <strong>${unitCount}</strong> equipment unit(s). Deleting the site will leave those units unlinked unless you delete them too.</p>` : ''}`,
-            `<button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
-             <button onclick="deleteSite('${esc(siteId)}')" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">Delete Site</button>`,
-            'max-w-md'
-        );
+        const sKey = getSiteKey(s);
+        const unitCount = equipment.filter(e => e.siteKey === sKey).length;
+        const mapCount = (sKey === selectedSiteKey) ? currentSiteMaps.length : 0;
+        const hasInc = hasInclusionsOnFile(contractInclusionsMap[sKey]);
+
+        const linkedSummaryParts = [];
+        if (unitCount > 0) linkedSummaryParts.push(`<strong>${unitCount}</strong> equipment unit${unitCount === 1 ? '' : 's'}`);
+        if (mapCount > 0) linkedSummaryParts.push(`<strong>${mapCount}</strong> site map${mapCount === 1 ? '' : 's'}`);
+        if (hasInc) linkedSummaryParts.push('contract inclusions');
+
+        const body = `
+            <div class="space-y-4 text-xs">
+                <div class="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 space-y-1">
+                    <div class="font-extrabold text-sm flex items-center gap-2 text-rose-700">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                        <span>Permanently Delete Site?</span>
+                    </div>
+                    <p><strong>${esc(s.Customer_Name)} — ${esc(s.Site_Name)}</strong> (<span class="font-mono">${esc(sKey)}</span>)</p>
+                    <p>This action cannot be undone.</p>
+                </div>
+
+                <label class="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 cursor-pointer">
+                    <input id="del-site-cascade" type="checkbox" checked class="mt-0.5 rounded text-rose-600">
+                    <span class="space-y-0.5">
+                        <span class="block font-extrabold">Also permanently delete all attached equipment, site maps &amp; contract inclusions</span>
+                        <span class="block text-[11px] text-amber-900">
+                            ${linkedSummaryParts.length > 0
+                                ? `Currently linked: ${linkedSummaryParts.join(', ')}. Uncheck if you only want to delete the site record.`
+                                : 'Deletes any equipment, site maps, or contract inclusions linked to this Site Key.'}
+                        </span>
+                    </span>
+                </label>
+
+                <form onsubmit="event.preventDefault(); deleteSite('${esc(siteId)}');" class="space-y-2">
+                    <label for="del-site-pin" class="block font-bold text-slate-700">
+                        Enter your Office Admin PIN (${esc(window.currentUserProfile?.name || 'Admin')}) to confirm:
+                    </label>
+                    <input id="del-site-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off"
+                        placeholder="••••"
+                        class="w-full text-center tracking-[0.45em] text-lg font-mono font-extrabold rounded-xl border border-slate-300 px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-rose-500">
+                    <div id="del-site-err" class="hidden text-xs font-bold text-rose-600 text-center"></div>
+                </form>
+            </div>
+        `;
+
+        const footer = `
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+            <button type="button" id="del-site-confirm-btn" onclick="deleteSite('${esc(siteId)}')" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-sm">
+                <i class="fa-solid fa-trash-can mr-1.5"></i>Confirm Delete
+            </button>
+        `;
+
+        openModal(`Delete Site — ${s.Site_Name || s.Customer_Name}`, body, footer, 'max-w-md');
+        setTimeout(() => {
+            const input = document.getElementById('del-site-pin');
+            if (input) input.focus();
+        }, 40);
     }
 
     async function deleteSite(siteId) {
-        try {
-            await db.collection('sites').doc(siteId).delete();
+        const s = sites.find(x => x.id === siteId);
+        if (!s) {
             closeModal();
-            showToast('Site deleted.', 'info');
+            return;
+        }
+        if (!verifyAdminPinInput('del-site-pin', 'del-site-err')) return;
+
+        const cascade = Boolean(document.getElementById('del-site-cascade')?.checked);
+        const sKey = getSiteKey(s);
+        const btn = document.getElementById('del-site-confirm-btn');
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1.5"></i>Deleting...';
+        }
+
+        try {
+            const refsToDelete = [db.collection('sites').doc(siteId)];
+            let deletedEqCount = 0;
+
+            if (cascade && sKey) {
+                const [eqSnap, mapSnap, incSnap] = await Promise.all([
+                    db.collection('equipment').where('siteKey', '==', sKey).get(),
+                    db.collection('siteMaps').where('siteKey', '==', sKey).get(),
+                    db.collection('contractInclusions').where('siteKey', '==', sKey).get()
+                ]);
+                deletedEqCount = eqSnap.size;
+                eqSnap.docs.forEach(d => refsToDelete.push(d.ref));
+                mapSnap.docs.forEach(d => refsToDelete.push(d.ref));
+                incSnap.docs.forEach(d => refsToDelete.push(d.ref));
+
+                const incDocById = safeDocId(sKey);
+                if (!incSnap.docs.some(d => d.id === incDocById) && contractInclusionsMap[sKey]) {
+                    refsToDelete.push(db.collection('contractInclusions').doc(incDocById));
+                }
+            }
+
+            // Commit in chunks of 450 (Firestore batch limit is 500)
+            for (let i = 0; i < refsToDelete.length; i += 450) {
+                const batch = db.batch();
+                refsToDelete.slice(i, i + 450).forEach(ref => batch.delete(ref));
+                await batch.commit();
+            }
+
+            closeModal();
+            showToast(
+                cascade && deletedEqCount > 0
+                    ? `Site and ${deletedEqCount} attached unit${deletedEqCount === 1 ? '' : 's'} permanently deleted.`
+                    : 'Site permanently deleted.',
+                'info'
+            );
         } catch (err) {
             showToast(err.message || 'Failed to delete site.', 'error');
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa-solid fa-trash-can mr-1.5"></i>Confirm Delete';
+            }
+        }
+    }
+
+    function confirmDeleteEquipment(eqId) {
+        const eq = equipment.find(x => x.id === eqId);
+        if (!eq) return;
+        const site = sites.find(s => getSiteKey(s) === eq.siteKey);
+        const siteLabel = site ? `${site.Customer_Name} — ${site.Site_Name}` : eq.siteKey;
+
+        const body = `
+            <div class="space-y-4 text-xs">
+                <div class="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 space-y-1">
+                    <div class="font-extrabold text-sm flex items-center gap-2 text-rose-700">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                        <span>Permanently Delete <span class="font-mono">${esc(eq.Equipment_ID)}</span>?</span>
+                    </div>
+                    <p><strong>Site:</strong> ${esc(siteLabel)}</p>
+                    <p><strong>Type:</strong> ${esc(eq.Equipment_Type || '—')}</p>
+                    <p>This permanently removes the unit from the Equipment Roster and cannot be undone. Existing Work Orders will keep their saved inspection history.</p>
+                </div>
+
+                <form onsubmit="event.preventDefault(); deleteEquipment('${esc(eqId)}');" class="space-y-2">
+                    <label for="del-eq-pin" class="block font-bold text-slate-700">
+                        Enter your Office Admin PIN (${esc(window.currentUserProfile?.name || 'Admin')}) to confirm:
+                    </label>
+                    <input id="del-eq-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off"
+                        placeholder="••••"
+                        class="w-full text-center tracking-[0.45em] text-lg font-mono font-extrabold rounded-xl border border-slate-300 px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-rose-500">
+                    <div id="del-eq-err" class="hidden text-xs font-bold text-rose-600 text-center"></div>
+                </form>
+            </div>
+        `;
+
+        const footer = `
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+            <button type="button" id="del-eq-confirm-btn" onclick="deleteEquipment('${esc(eqId)}')" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-sm">
+                <i class="fa-solid fa-trash-can mr-1.5"></i>Confirm Delete
+            </button>
+        `;
+
+        openModal(`Delete Equipment — ${eq.Equipment_ID}`, body, footer, 'max-w-md');
+        setTimeout(() => {
+            const input = document.getElementById('del-eq-pin');
+            if (input) input.focus();
+        }, 40);
+    }
+
+    async function deleteEquipment(eqId) {
+        const eq = equipment.find(x => x.id === eqId);
+        if (!eq) {
+            closeModal();
+            return;
+        }
+        if (!verifyAdminPinInput('del-eq-pin', 'del-eq-err')) return;
+
+        const btn = document.getElementById('del-eq-confirm-btn');
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1.5"></i>Deleting...';
+        }
+
+        try {
+            await db.collection('equipment').doc(eqId).delete();
+            closeModal();
+            showToast(`${eq.Equipment_ID} permanently deleted.`, 'info');
+        } catch (err) {
+            showToast(err.message || 'Failed to delete equipment unit.', 'error');
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa-solid fa-trash-can mr-1.5"></i>Confirm Delete';
+            }
         }
     }
 
